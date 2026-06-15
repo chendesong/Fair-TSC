@@ -136,16 +136,14 @@ def find_latest_ue_ckpt(base_dir: str, map_name: str, demand: str, seed: int) ->
             ]
         )
 
-    hits: List[str] = []
     for pattern in patterns:
-        hits.extend(glob.glob(pattern))
-    hits = [h for h in hits if os.path.exists(h)]
-    if not hits:
-        raise FileNotFoundError(
-            "No UE-compatible checkpoint found. Pass --ue-ckpt explicitly. "
-            f"map={map_name} demand={demand} seed={seed}"
-        )
-    return max(hits, key=os.path.getmtime)
+        hits = [h for h in glob.glob(pattern) if os.path.exists(h)]
+        if hits:
+            return max(hits, key=os.path.getmtime)
+    raise FileNotFoundError(
+        "No UE-compatible checkpoint found. Pass --ue-ckpt explicitly. "
+        f"map={map_name} demand={demand} seed={seed}"
+    )
 
 
 def build_parser(default_map: str) -> argparse.ArgumentParser:
