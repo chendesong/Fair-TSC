@@ -19,10 +19,8 @@ def _env_bool(name: str, default: str) -> bool:
 # Paths
 if os.environ.get("FAIR_TSC_BASE_DIR"):
     BASE_DIR = os.environ["FAIR_TSC_BASE_DIR"]
-elif os.name == "nt":
-    BASE_DIR = "C:/Users/ucemdc3/PycharmProjects/sumo-rl"
 else:
-    BASE_DIR = os.path.expanduser("~/sumo-rl")
+    BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 # Network and demand
@@ -36,7 +34,7 @@ DEMAND_LEVELS = {
     "curriculum_lmhu_ped",
     "curriculum_mhu",
 }
-DEMAND_LEVEL = os.environ.get("FAIR_TSC_DEMAND", "curriculum_mhu").lower()
+DEMAND_LEVEL = os.environ.get("FAIR_TSC_DEMAND", "curriculum_lmhu_ped").lower()
 if DEMAND_LEVEL not in DEMAND_LEVELS:
     raise ValueError(f"FAIR_TSC_DEMAND must be one of: {', '.join(sorted(DEMAND_LEVELS))}")
 
@@ -64,7 +62,7 @@ ROUTE_FILE = os.environ.get(
 # Training mode
 _fairness_env = os.environ.get("FAIR_TSC_FAIRNESS_ENABLED", os.environ.get("FAIRNESS_ENABLED", "1"))
 FAIRNESS_ENABLED = _env_bool("FAIR_TSC_FAIRNESS_ENABLED", _fairness_env)
-SEED = int(os.environ.get("FAIR_TSC_SEED", "42"))
+SEED = int(os.environ.get("FAIR_TSC_SEED", "24"))
 
 _TS = time.strftime("%Y%m%d_%H%M")
 RUN_PREFIX = "fair_tsc" if FAIRNESS_ENABLED else "mappo_calib"
@@ -99,7 +97,7 @@ REWARD_NORM_EPS = 1e-8
 
 
 # Dual-level fairness and PID adaptive penalty
-FAIR_ALPHA = float(os.environ.get("FAIR_TSC_ALPHA", "0.5"))
+FAIR_ALPHA = float(os.environ.get("FAIR_TSC_ALPHA", "0.7"))
 FAIR_CREDIT_MODE = os.environ.get("FAIR_TSC_CREDIT_MODE", "per_agent").lower()
 if FAIR_CREDIT_MODE not in {"per_agent", "global", "none"}:
     raise ValueError("FAIR_TSC_CREDIT_MODE must be one of: per_agent, global, none")
@@ -108,9 +106,11 @@ if FAIR_CREDIT_MODE not in {"per_agent", "global", "none"}:
 # LMHU intra reference is fixed from the seed-45/46 intra-only sensitivity run.
 _DEFAULT_T_INTER_0 = {
     "curriculum_lmhu": "0.15",
+    "curriculum_lmhu_ped": "0.0235",
 }
 _DEFAULT_T_INTRA_0 = {
     "curriculum_lmhu": "0.219",
+    "curriculum_lmhu_ped": "0.117894",
 }
 T_INTER_0 = float(os.environ.get("FAIR_TSC_T_INTER_0", _DEFAULT_T_INTER_0.get(DEMAND_LEVEL, "1.0")))
 T_INTRA_0 = float(os.environ.get("FAIR_TSC_T_INTRA_0", _DEFAULT_T_INTRA_0.get(DEMAND_LEVEL, "1.0")))
@@ -123,7 +123,7 @@ FAIR_EPS = 1e-6
 PID_KP = float(os.environ.get("FAIR_TSC_PID_KP", "0.50"))
 PID_KI = float(os.environ.get("FAIR_TSC_PID_KI", "0.02"))
 PID_KD = float(os.environ.get("FAIR_TSC_PID_KD", "0.10"))
-PID_LAMBDA_MAX = float(os.environ.get("FAIR_TSC_PID_LAMBDA_MAX", "5.0"))
+PID_LAMBDA_MAX = float(os.environ.get("FAIR_TSC_PID_LAMBDA_MAX", "10.0"))
 PID_INTEGRAL_MAX = float(os.environ.get("FAIR_TSC_PID_INTEGRAL_MAX", "20.0"))
 PID_EMA_BETA = float(os.environ.get("FAIR_TSC_PID_EMA_BETA", "0.9"))
 _fixed_lambda_env = os.environ.get("FAIR_TSC_FIXED_LAMBDA", "").strip()
@@ -136,7 +136,7 @@ PHASE_UNSERVED_INTERVAL = NUM_SECONDS
 
 # Training schedule
 T_WARM = int(os.environ.get("FAIR_TSC_T_WARM", "7200"))
-TOTAL_STEPS = int(os.environ.get("FAIR_TSC_TOTAL_STEPS", "300000"))
+TOTAL_STEPS = int(os.environ.get("FAIR_TSC_TOTAL_STEPS", "108000"))
 ROLLOUT_LENGTH = int(os.environ.get("FAIR_TSC_ROLLOUT_LENGTH", "720"))
 PPO_EPOCHS = 10
 MINIBATCH_SIZE = int(os.environ.get("FAIR_TSC_MINIBATCH_SIZE", "1024"))

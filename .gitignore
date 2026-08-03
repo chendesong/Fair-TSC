@@ -119,6 +119,17 @@ settings.json
 /ray_results/
 /ray_tmp/
 /checkpoints/
+/artifacts/
+/results/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.npy
+*.npz
+*.parquet
+*.pkl
+train_log.csv
 *.tar.gz
 
 # OS junk

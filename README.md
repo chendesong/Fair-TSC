@@ -1,112 +1,78 @@
-# Pedestrian-Aware SUMO-RL Research Fork
+# Fair-TSC
 
-A research fork of [LucasAlegre/sumo-rl](https://github.com/LucasAlegre/sumo-rl) for studying **pedestrian-aware reinforcement learning for traffic-signal control**.
+Fair-TSC is a research framework for fairness-aware multi-agent reinforcement learning in traffic signal control. It implements the method described in the latest working manuscript, *Fair-TSC: Dual-Level Fairness-Aware Multi-Agent Reinforcement Learning for Traffic Signal Control*.
 
-The upstream project provides Gymnasium and PettingZoo environments for SUMO. This fork adds experimental pedestrian behavior, safety, and congestion components for joint vehicle–pedestrian signal control.
+> Publication status: manuscript in preparation and not yet submitted. This repository is private and intended for author/collaborator access only.
 
-## Research extensions in this fork
+## Method
 
-- An exclusive pedestrian phase in the traffic-signal action space
-- Pedestrian waiting-time and queue-aware reward components
-- Configurable pedestrian reward weights
-- A Cox–Weibull non-compliance model in which violation risk grows with waiting time and is moderated by traffic flow
-- Store-and-forward spillback estimates based on lane length and jam density
-- CO₂, queue, speed, pressure, and waiting-time reward options
-- Multi-objective rewards with optional scalarization
-- Gymnasium and PettingZoo compatibility inherited from SUMO-RL
+Fair-TSC uses centralized training with decentralized execution (CTDE) on top of MAPPO. The framework contains:
 
-> **Status:** experimental research code. Validate the network phase definitions, pedestrian crossings, reward weights, and behavior-model parameters before drawing conclusions or using the system operationally.
+- intra-intersection fairness based on a Theil index over phase-service intervals;
+- inter-intersection fairness based on the sacrifice gap between the cooperative critic and a frozen IPPO reference critic;
+- a normalized dual-level fairness cost with PID-adaptive weighting;
+- marginal-contribution credit assignment for agent-specific fairness penalties;
+- a Cox-Weibull pedestrian non-compliance disturbance model for mixed vehicle-pedestrian traffic.
 
-## Installation
+The actor is decentralized at execution time. The centralized critic, IPPO reference, and fairness calculations are used during training.
 
-### 1. Install SUMO
+## Repository layout
 
-Follow the official [SUMO installation guide](https://sumo.dlr.de/docs/Installing/index.html), then set:
+- `fair-tsc/`: Fair-TSC training, fairness, PPO, network, evaluation, and risk-aware simulation modules.
+- `fair-tsc/baselines/ippo.py`: the IPPO reference-policy framework required by the sacrifice-gap objective.
+- `sumo_rl/`: the minimal SUMO-RL environment layer used by Fair-TSC.
+- `nets/`: the 4x4 SUMO scenarios required by the included framework.
+
+This repository intentionally excludes trained checkpoints, training logs, generated figures, evaluation tables, and machine-specific run metadata.
+
+## Requirements
+
+- Python 3.9+
+- SUMO 1.26.0 (the version used by the manuscript)
+- PyTorch
+- Gymnasium, PettingZoo, NumPy, pandas, sumolib, and TraCI
+
+Install SUMO first and expose its tools:
 
 ```bash
 export SUMO_HOME=/path/to/sumo
 export PYTHONPATH="$SUMO_HOME/tools:$PYTHONPATH"
 ```
 
-### 2. Install this repository
+Then install the Python package:
 
 ```bash
-git clone https://github.com/chendesong/sumo-rl.git
-cd sumo-rl
 pip install -e .
 ```
 
-The package requires Python 3.9 or newer and includes Gymnasium, PettingZoo, NumPy, pandas, Pillow, sumolib, and TraCI dependencies.
+## Training outline
 
-## Basic environment usage
+Set the repository root explicitly:
 
-```python
-import gymnasium as gym
-import sumo_rl
-
-env = gym.make(
-    "sumo-rl-v0",
-    net_file="path/to/network.net.xml",
-    route_file="path/to/routes.rou.xml",
-    out_csv_name="outputs/run",
-    use_gui=False,
-    num_seconds=3600,
-)
-
-observation, info = env.reset()
-
-terminated = truncated = False
-while not (terminated or truncated):
-    action = env.action_space.sample()
-    observation, reward, terminated, truncated, info = env.step(action)
-
-env.close()
+```bash
+export FAIR_TSC_BASE_DIR="$(pwd)"
 ```
 
-For multi-agent experiments, use the PettingZoo AEC or parallel environment exposed by `sumo_rl.env` and `sumo_rl.parallel_env`.
+First train the IPPO reference critic:
 
-## Pedestrian-aware signal model
+```bash
+python fair-tsc/train_ippo_baseline.py
+```
 
-The modified `TrafficSignal` class assumes a signal program with controllable green phases and automatically generated yellow transitions. In the three-phase research setup:
+Then train Fair-TSC with the frozen reference checkpoint:
 
-- action `0` serves north–south vehicle movements;
-- action `1` serves east–west vehicle movements;
-- action `2` serves an exclusive pedestrian phase.
+```bash
+export FAIR_TSC_T_WARM=0
+export FAIR_TSC_UE_CKPT=/path/to/ippo/final.pt
+python fair-tsc/train_fair_tsc_cox_merged.py
+```
 
-Crossing IDs are currently expected to follow the SUMO internal-edge pattern `:<signal-id>_c0` through `:<signal-id>_c3`. Adapt this mapping when using another network.
+The default configuration follows the current manuscript's 4x4 mixed vehicle-pedestrian setting. Parameters can be overridden through the `FAIR_TSC_*` environment variables defined in `fair-tsc/config.py`.
 
-### Behavior and congestion parameters
+## Artifact policy
 
-The code exposes experimental defaults for:
+Do not commit generated artifacts. The ignore rules cover `outputs/`, `checkpoints/`, model weights, logs, arrays, and experiment result files. Share large or sensitive artifacts through an approved private storage channel instead.
 
-- Weibull waiting-time scale `lambda_w`;
-- Weibull shape `k_w`;
-- flow deterrence coefficient `beta_f`;
-- jam-density factor `kappa_jam`;
-- pedestrian queue and waiting-time reward weights.
+## Attribution
 
-Treat these values as calibration parameters, not universal constants.
-
-## Recommended evaluation
-
-Compare the learned controller with fixed-time and max-pressure baselines using:
-
-- mean and maximum pedestrian waiting time;
-- pedestrian violation rate;
-- vehicle delay and queue length;
-- throughput;
-- spillback frequency;
-- CO₂ emissions;
-- reward stability across multiple random seeds.
-
-Keep training and evaluation traffic demand separate and report the exact SUMO version, scenario files, seeds, and reward weights.
-
-## Upstream project
-
-The reusable environment, packaging, documentation structure, and much of the core API come from [SUMO-RL](https://github.com/LucasAlegre/sumo-rl). Refer to the upstream [documentation](https://lucasalegre.github.io/sumo-rl/) for the general environment API.
-
-This fork is intended to document and evaluate the additional pedestrian-aware research components. Issues that reproduce on unmodified SUMO-RL should be reported upstream.
-
-## License and attribution
-
-SUMO-RL is distributed under the MIT License. Preserve the upstream copyright and license notices when redistributing this fork.
+The environment layer is derived from [SUMO-RL](https://github.com/LucasAlegre/sumo-rl) and remains under the included MIT License. Fair-TSC research code is maintained by the manuscript authors. A formal paper citation will be added after submission.

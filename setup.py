@@ -13,10 +13,10 @@ def get_version():
     for line in content.splitlines():
         if line.startswith("__version__"):
             return line.strip().split()[-1].strip().strip('"')
-    raise RuntimeError("bad version data in __init__.py")
+    raise RuntimeError("version data not found in sumo_rl/__init__.py")
 
 
-setup(name="sumo-rl", version=get_version(), long_description=open("README.md").read())
+setup(name="fair-tsc", version=get_version(), long_description=open("README.md", encoding="utf-8").read())
 
 # python setup.py sdist
 # python setup.py bdist_wheel
