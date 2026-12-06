@@ -1,0 +1,8 @@
+{
+  "x0": 1,
+  "y0": 17,
+  "horizon": 3600.0,
+  "n_vehicles_unscaled": 3565,
+  "dropped_uturn": 0,
+  "mapping": "column c = x - x0 + 1 (west->east), row r = 4 - (y - y0) (north row = 1)"
+}
