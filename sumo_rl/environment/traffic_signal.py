@@ -46,12 +46,30 @@ class TrafficSignal:
     # Default min gap of SUMO (see https://sumo.dlr.de/docs/Simulation/Safety.html). Should this be parameterized?
     MIN_GAP = 2.5
 
-    # Pedestrian weights for the "queue-ped" reward.
-    # Override at the class level from the training entrypoint to wire them to
-    # config values.
-    omega_p: float = 1.0
-    omega_ped_wait: float = 0.02
-    ped_reward_mode: str = "queue"
+    # Person-based reward (paper Eq. reward):
+    #   R_i(t) = -(psi_occ * sum_h q^v_{i,h}(t) + sum_z q^p_{i,z}(t))
+    # psi_occ = average vehicle occupancy (persons per vehicle).
+    # Override at the class level from the training entrypoint (config.py).
+    psi_occ: float = 1.5
+
+    # Signal control mode.
+    #   "cyclic"  : paper control. Fixed cycle NS -> EW -> PED, action
+    #               a in {0 hold, 1 advance}; see set_next_phase().
+    #   "acyclic" : legacy sumo-rl control, action = index of next green
+    #               phase (kept only for not-yet-migrated baselines).
+    control_mode: str = "cyclic"
+    cycle_length: int = 90          # T_cyc (s), clearances included
+    ped_min_green: int = 12         # g_{p,min} (s) for the PED phase
+    ped_phase_index: int = 2        # index of PED in the green-phase list
+
+    # Cox-Weibull non-compliance parameters (paper Eq. ped_hazard).
+    # Defaults: Yang et al. 2015 (AAP 82:154-162), model without individual
+    # differences.  eta_w (code: lambda_w) = 51.4 s, nu_w (code: k_w) = 1.11,
+    # beta_f = 0.079 / 2 = 0.0395 (paper flow is veh/lane/min; one crosswalk
+    # here corresponds to 2 approach lanes).  Overridden from config.py.
+    lambda_w: float = 51.4
+    k_w: float = 1.11
+    beta_f: float = 0.0395
 
     def __init__(
         self,
@@ -120,6 +138,11 @@ class TrafficSignal:
         )  # Remove duplicates and keep order
         self.out_lanes = [link[0][1] for link in self.sumo.trafficlight.getControlledLinks(self.id) if link]
         self.out_lanes = list(set(self.out_lanes))
+        # Keep vehicular lanes only (H_i in the paper).  Crossing links make
+        # SUMO report the junction walking areas / crossings as controlled
+        # lanes; they never carry vehicles and only add constant-zero features.
+        self.lanes = [l for l in self.lanes if not self._is_pedestrian_only(l)]
+        self.out_lanes = [l for l in self.out_lanes if not self._is_pedestrian_only(l)]
         self.lanes_length = {lane: self.sumo.lane.getLength(lane) for lane in self.lanes + self.out_lanes}
 
         # ── Pedestrian infrastructure ────────────────────────
@@ -127,17 +150,9 @@ class TrafficSignal:
         self.crossing_ids = [f":{self.id}_c0", f":{self.id}_c1", f":{self.id}_c2", f":{self.id}_c3"]
         self.num_crossings = len(self.crossing_ids)
 
-        # Cox-Weibull non-compliance model parameters (paper Eq. 3-4).
-        # h(w) = (k/lambda) * (w/lambda)^(k-1) * exp(-beta_f * f)
-        # P_viol = 1 - exp[ -(w/lambda)^k * exp(-beta_f * f) ]
-        #
-        # Default values from paper Sec II.A.3 (calibrated against simulator):
-        #   lambda_w  : Weibull scale, ~ median violation wait without deterrence (s)
-        #   k_w       : Weibull shape (>1, hazard accelerates with wait)
-        #   beta_f    : flow deterrence coefficient ((veh/min)^-1)
-        self.lambda_w = 60.0   # paper default
-        self.k_w      = 2.0    # paper default
-        self.beta_f   = 0.1    # paper default ((veh/min)^-1)
+        # Cox-Weibull parameters lambda_w / k_w / beta_f are class attributes
+        # (see top of class); they are read through self.* by the violation
+        # model so a config override applies to every signal.
 
         # Spillback / store-and-forward parameters (paper Eq. 8-10).
         # N_l = kappa_l * L_l * lambda_l : per-lane jam capacity (veh)
@@ -149,13 +164,29 @@ class TrafficSignal:
         # Track last total pedestrian waiting time (kept for optional diff-based rewards)
         self.last_ped_waiting_time = 0.0
 
+        # Cyclic-control bookkeeping (paper Sec. "Phase structure and action
+        # space").  Cycles start at begin_time with NS green; the
+        # PED -> NS clearance closes each cycle and is counted in T_cyc.
+        self.cycle_start = float(begin_time)
+        self.green_start = float(begin_time)
+        self.cycle_index = 0
+        self._cycle_green = {}          # phase -> green seconds in current cycle
+        self.cycle_log = []             # one dict per completed cycle
+        self.num_forced_advances = 0
+        self.num_ignored_requests = 0
+        if self.control_mode == "cyclic" and not self.env.fixed_ts:
+            self._validate_cycle()
+
         self.observation_space = self.observation_fn.observation_space()
-        # Action space: Discrete(N) — select next green phase
-        # For the 3-phase design in this work, N=3:
-        #   0 = NS vehicle service, 1 = EW vehicle service, 2 = exclusive pedestrian
-        # Yellow transitions are auto-generated by sumo-rl and inserted
-        # on phase changes; their duration is the env parameter yellow_time.
-        self.action_space = spaces.Discrete(self.num_green_phases)
+        # Action space
+        #   cyclic : Discrete(2), 0 = hold the active phase, 1 = terminate it
+        #            and advance to the next phase of NS -> EW -> PED.
+        #   acyclic: Discrete(num_green_phases), select the next green phase.
+        # Yellow/clearance transitions are auto-generated (duration yellow_time).
+        if self.control_mode == "cyclic":
+            self.action_space = spaces.Discrete(2)
+        else:
+            self.action_space = spaces.Discrete(self.num_green_phases)
 
     def _get_reward_fn_from_string(self, reward_fn):
         if type(reward_fn) is str:
@@ -201,6 +232,13 @@ class TrafficSignal:
         self.sumo.trafficlight.setProgramLogic(self.id, logic)
         self.sumo.trafficlight.setRedYellowGreenState(self.id, self.all_phases[0].state)
 
+    def _is_pedestrian_only(self, lane_id: str) -> bool:
+        try:
+            allowed = tuple(self.sumo.lane.getAllowed(lane_id))
+        except Exception:
+            return False
+        return allowed == ("pedestrian",)
+
     def get_phase_info(self):
         """Returns (num_controlled_green_phases, num_total_phases_in_net_xml)."""
         return self.num_green_phases, self.num_total_phases
@@ -211,17 +249,139 @@ class TrafficSignal:
         return self.next_action_time == self.env.sim_step
 
     def update(self):
-        """Updates the traffic signal state.
+        """Updates the traffic signal state once per simulation second.
 
-        If the traffic signal should act, it will set the next green phase and update the next action time.
+        Ends a clearance interval once yellow_time has elapsed.  In cyclic
+        mode it also starts the PED -> NS clearance at T_cyc - y, so that the
+        clearance closing the cycle is counted inside T_cyc, and opens the
+        next cycle when that clearance ends.
         """
         self.time_since_last_phase_change += 1
+        cyclic = self.control_mode == "cyclic" and not self.env.fixed_ts
+        now = float(self.env.sim_step)
         if self.is_yellow and self.time_since_last_phase_change == self.yellow_time:
             # self.sumo.trafficlight.setPhase(self.id, self.green_phase)
             self.sumo.trafficlight.setRedYellowGreenState(self.id, self.all_phases[self.green_phase].state)
             self.is_yellow = False
+            self.green_start = now
+            if cyclic and self.green_phase == 0:
+                self._close_cycle(now)
+        if (
+            cyclic
+            and not self.is_yellow
+            and self.green_phase == self.ped_phase_index
+            and now >= self.cycle_start + self.cycle_length - self.yellow_time - 1e-9
+        ):
+            # PED runs until the cycle ends; its clearance closes the cycle.
+            self._start_transition(self.ped_phase_index, 0, now)
+
+    # ── Cyclic control (paper Sec. "Phase structure and action space") ──
+
+    def _phase_min_green(self, phase: int) -> float:
+        return float(self.ped_min_green if phase == self.ped_phase_index else self.min_green)
+
+    def _feasible_after_switch(self, phase: int, tau_switch: float) -> bool:
+        """True if terminating ``phase`` at cycle time ``tau_switch`` still
+        leaves every later phase of the cycle its minimum green and
+        clearance.  Later vehicle phases can only terminate at decision
+        epochs (multiples of delta_time from the cycle start); PED runs
+        from its green start until T_cyc - y.
+        """
+        T = float(self.cycle_length)
+        dt = float(self.delta_time)
+        y = float(self.yellow_time)
+        start = float(tau_switch) + y
+        nxt = int(phase) + 1
+        while nxt < self.ped_phase_index:
+            epoch = math.ceil((start + self._phase_min_green(nxt) - 1e-9) / dt) * dt
+            start = epoch + y
+            nxt += 1
+        return (T - y) - start >= self.ped_min_green - 1e-9
+
+    def _validate_cycle(self):
+        if self.num_green_phases != 3 or self.ped_phase_index != 2:
+            raise ValueError(
+                f"cyclic control expects 3 green phases NS, EW, PED (got {self.num_green_phases}) for {self.id}"
+            )
+        if int(self.cycle_length) % int(self.delta_time) != 0:
+            raise ValueError("cycle_length (T_cyc) must be a multiple of delta_time")
+        if self.yellow_time > self.delta_time:
+            raise ValueError("yellow_time must not exceed delta_time")
+        first_epoch = math.ceil(self.min_green / self.delta_time) * self.delta_time
+        if not self._feasible_after_switch(0, first_epoch):
+            raise ValueError(
+                f"T_cyc={self.cycle_length}s cannot fit the minimum greens and three clearances "
+                f"(g_min={self.min_green}, g_p,min={self.ped_min_green}, y={self.yellow_time}, dt={self.delta_time})"
+            )
+
+    def _start_transition(self, from_phase: int, to_phase: int, now: float):
+        self._cycle_green[from_phase] = self._cycle_green.get(from_phase, 0.0) + (now - self.green_start)
+        self.sumo.trafficlight.setRedYellowGreenState(
+            self.id, self.all_phases[self.yellow_dict[(from_phase, to_phase)]].state
+        )
+        self.green_phase = to_phase
+        self.is_yellow = True
+        self.time_since_last_phase_change = 0
+
+    def _close_cycle(self, now: float):
+        self.cycle_log.append(
+            {
+                "cycle": int(self.cycle_index),
+                "start": float(self.cycle_start),
+                **{f"green_{p}": float(self._cycle_green.get(p, 0.0)) for p in range(self.num_green_phases)},
+            }
+        )
+        self.cycle_index += 1
+        self.cycle_start = float(now)
+        self._cycle_green = {}
+
+    def cycle_elapsed_fraction(self) -> float:
+        """kappa_i(t) = elapsed time of the current cycle / T_cyc, in [0, 1)."""
+        tau = float(self.env.sim_step) - self.cycle_start
+        return float(min(max(tau / float(self.cycle_length), 0.0), 1.0 - 1e-9))
+
+    def min_green_satisfied(self) -> bool:
+        """mu_i(t): the active phase has served its applicable minimum green."""
+        if self.control_mode != "cyclic":
+            return self.time_since_last_phase_change >= self.min_green + self.yellow_time
+        if self.is_yellow:
+            return False
+        served = float(self.env.sim_step) - self.green_start
+        return served >= self._phase_min_green(self.green_phase) - 1e-9
+
+    def _set_next_phase_cyclic(self, action: int):
+        """a=0 holds the active phase; a=1 terminates it and advances.
+
+        The request is executed only after the applicable minimum green.
+        Termination is forced when holding until the next epoch would leave
+        too little cycle time for the remaining phases' minimum greens and
+        clearances.  Requests during PED or a clearance are ignored.
+        """
+        now = float(self.env.sim_step)
+        self.next_action_time = self.env.sim_step + self.delta_time
+        phase = int(self.green_phase)
+        request = int(action) == 1
+        if self.is_yellow or phase == self.ped_phase_index:
+            if request:
+                self.num_ignored_requests += 1
+            return
+        tau = now - self.cycle_start
+        forced = not self._feasible_after_switch(phase, tau + self.delta_time)
+        if forced or (request and self.min_green_satisfied()):
+            if forced and not request:
+                self.num_forced_advances += 1
+            self._start_transition(phase, phase + 1, now)
+        elif request:
+            self.num_ignored_requests += 1
 
     def set_next_phase(self, new_phase: int):
+        """Apply the agent action (cyclic hold/advance, or legacy phase select)."""
+        if self.control_mode == "cyclic":
+            self._set_next_phase_cyclic(new_phase)
+            return
+        self._set_next_phase_acyclic(new_phase)
+
+    def _set_next_phase_acyclic(self, new_phase: int):
         """Sets the next green phase.
 
         Action encoding:
@@ -288,7 +448,7 @@ class TrafficSignal:
 
     def _observation_fn_default(self):
         phase_id = [1 if self.green_phase == i else 0 for i in range(self.num_green_phases)]  # one-hot encoding
-        min_green = [0 if self.time_since_last_phase_change < self.min_green + self.yellow_time else 1]
+        min_green = [1 if self.min_green_satisfied() else 0]
         density = self.get_lanes_density()
         queue = self.get_lanes_queue()
         observation = np.array(phase_id + min_green + density + queue, dtype=np.float32)
@@ -393,18 +553,33 @@ class TrafficSignal:
             queue    -> q^p_{i,c}(t)  (Eq. 9, 16)
             max_wait -> w^p_{i,c}(t)  (Eq. 6, 8)
         """
-        data = {c_id: {"queue": 0, "max_wait": 0.0, "total_wait": 0.0} for c_id in self.crossing_ids}
-
-        for pid in self.sumo.person.getIDList():
-            next_edge = self.sumo.person.getNextEdge(pid)
-            if next_edge in data:
+        # One scan of all persons per simulation step, shared by every signal
+        # (reward, observation, violation layer).  Same values as scanning
+        # per signal, far fewer TraCI calls.
+        now = self.sumo.simulation.getTime()
+        cache = getattr(self.env, "_ped_crossing_cache", None)
+        if cache is None or cache[0] != now or cache[1] is not self.sumo:
+            by_edge = {}
+            for pid in self.sumo.person.getIDList():
+                next_edge = self.sumo.person.getNextEdge(pid)
+                if not next_edge.startswith(":"):
+                    continue
                 wait = self.sumo.person.getWaitingTime(pid)
+                if wait <= 0:
+                    continue
                 speed = self.sumo.person.getSpeed(pid)
-                if speed < 0.1 and wait > 0:
-                    data[next_edge]["queue"] += 1
-                    data[next_edge]["total_wait"] += wait
-                    data[next_edge]["max_wait"] = max(data[next_edge]["max_wait"], wait)
-
+                if speed < 0.1:
+                    d = by_edge.setdefault(next_edge, [0, 0.0, 0.0])
+                    d[0] += 1
+                    d[1] = max(d[1], wait)
+                    d[2] += wait
+            cache = (now, self.sumo, by_edge)
+            self.env._ped_crossing_cache = cache
+        by_edge = cache[2]
+        data = {}
+        for c_id in self.crossing_ids:
+            q, mx, tot = by_edge.get(c_id, (0, 0.0, 0.0))
+            data[c_id] = {"queue": int(q), "max_wait": float(mx), "total_wait": float(tot)}
         return data
 
     def get_pedestrian_queue_per_crossing(self) -> List[int]:
@@ -626,32 +801,21 @@ class TrafficSignal:
         )
 
     # ══════════════════════════════════════════════════════════
-    # Reward function
-    # R_i(t) = -sum_k q_v(t) - pedestrian penalty
+    # Reward function (paper Eq. reward), person based:
+    # R_i(t) = -( psi_occ * sum_h q^v_{i,h}(t) + sum_z q^p_{i,z}(t) )
     # ══════════════════════════════════════════════════════════
 
     def _queue_ped_reward(self):
-        """Queue/wait based local reward.
+        """Person-based queue reward.
 
-        R_i(t) = - sum_k q_{i,k}^v(t) - pedestrian penalty
-
-        Vehicle queue: total halting vehicles across all incoming lanes.
-        Pedestrian queue: total waiting pedestrians across all 4 crossings.
-        Pedestrian wait: total waiting seconds across all queued pedestrians.
-
-        This reward is dense, low-variance, and well suited to on-policy
-        MARL training.
+        Vehicle queue: halting vehicles on the controlled incoming lanes,
+        converted to persons with psi_occ.  Pedestrian queue: waiting
+        pedestrians over the 4 crosswalks.  Violations are not part of the
+        reward.
         """
         veh_queue = self.get_total_queued()
         ped_queue = self.get_total_pedestrian_queued()
-        ped_wait = self.get_total_pedestrian_waiting_time()
-        if self.ped_reward_mode == "wait":
-            ped_penalty = self.omega_ped_wait * float(ped_wait)
-        elif self.ped_reward_mode == "queue_wait":
-            ped_penalty = self.omega_p * float(ped_queue) + self.omega_ped_wait * float(ped_wait)
-        else:
-            ped_penalty = self.omega_p * float(ped_queue)
-        return -float(veh_queue) - ped_penalty
+        return -(float(self.psi_occ) * float(veh_queue) + float(ped_queue))
 
     def _get_veh_list(self):
         veh_list = []

@@ -1,0 +1,179 @@
+"""One SUMO episode on one omega, shared by training, the NC record,
+the IPPO convergence check and val/test evaluation.
+
+Records RAW per-intersection, per-step quantities ([N_step, N], agent order =
+env.agent_ids) so sacrifice gaps and all evaluation metrics are computed from
+the same data.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional
+
+import numpy as np
+import torch
+
+import config as C
+from violation_model import RiskConfig, RiskEventInjector
+
+
+def default_risk_config() -> RiskConfig:
+    """Violation-layer settings (unchanged defaults of the previous code)."""
+    return RiskConfig()
+
+
+@dataclass
+class EpisodeRecord:
+    omega_id: int
+    n_steps: int
+    raw_rewards: np.ndarray                    # [T, N]  R_i(t), persons (negative)
+    train_rewards: Optional[np.ndarray] = None  # [T, N]  reward fed to PPO before scaling
+    measures: Dict[str, np.ndarray] = field(default_factory=dict)  # name -> [T, N]
+    risk_summary: Dict[str, float] = field(default_factory=dict)
+    risk_events_per_agent: Dict[str, int] = field(default_factory=dict)
+    risk_events: List[Dict] = field(default_factory=list)
+    cycle_logs: Dict[str, List[dict]] = field(default_factory=dict)
+    control_counters: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    sim_metrics: Dict[str, float] = field(default_factory=dict)
+    final_obs: Optional[Dict[str, np.ndarray]] = None
+
+
+def _critic_batch(env, obs, critic_input: str, device):
+    if critic_input == "global":
+        g = env.get_global_obs(obs)
+        return g, torch.from_numpy(np.tile(g, (env.num_agents, 1))).to(device)
+    if critic_input == "local":
+        loc = np.stack([obs[a] for a in env.agent_ids])
+        return None, torch.from_numpy(loc).to(device)
+    raise ValueError(critic_input)
+
+
+def run_episode(
+    env,
+    actor,
+    omega,
+    device,
+    *,
+    critic=None,
+    critic_input: str = "global",
+    buffer=None,
+    deterministic: bool = False,
+    violations: bool = C.VIOLATIONS_ENABLED,
+    risk_cfg: Optional[RiskConfig] = None,
+    abs_queue_sigma: Optional[float] = None,
+    measure: str = "none",
+) -> EpisodeRecord:
+    """Run one full episode of ``actor`` on ``omega``.
+
+    buffer   : if given, transitions are stored for PPO (critic required).
+    measure  : "none" | "basic" (veh/ped queue, lane q^2) | "detailed"
+               (adds pedestrian and vehicle waiting maxima).
+    abs_queue_sigma : FairSignal-style shaping, training reward becomes
+               R_i - sigma * (sum_l q_l^2 + sum_z (q^p_z)^2) over vehicle
+               lanes l and crosswalks z (abs_queue fairness type only).
+    """
+    obs = env.reset(omega=omega)
+    injector = None
+    if violations:
+        injector = RiskEventInjector(
+            env, risk_cfg or default_risk_config(), seed=int(omega.sumo_seed), horizon_seconds=env.num_seconds
+        )
+    need_lane_sq = abs_queue_sigma is not None
+    if need_lane_sq and measure == "none":
+        measure = "basic"
+
+    raw_rows, train_rows = [], []
+    meas_rows: Dict[str, List[np.ndarray]] = {}
+    idx_b = torch.arange(env.num_agents, device=device)
+    done = False
+    n = 0
+    while not done:
+        local_b = torch.from_numpy(np.stack([obs[a] for a in env.agent_ids])).to(device)
+        with torch.no_grad():
+            action, logprob = actor.act(local_b, idx_b, deterministic=deterministic)
+            if critic is not None:
+                critic_obs, critic_b = _critic_batch(env, obs, critic_input, device)
+                value = critic(critic_b, idx_b)
+        action_dict = {a: int(action[i].item()) for i, a in enumerate(env.agent_ids)}
+        next_obs, _scaled, _cp, _cs, done, _info = env.step(action_dict)
+        if injector is not None and not done:
+            injector.apply()
+
+        raw = np.asarray([env.last_raw_rewards[a] for a in env.agent_ids], dtype=np.float64)
+        snap = env.intersection_snapshot(detailed=(measure == "detailed")) if measure != "none" else {}
+        for key, val in snap.items():
+            meas_rows.setdefault(key, []).append(val)
+        train_r = raw - float(abs_queue_sigma) * snap["lane_q_sq"] if need_lane_sq else raw
+        raw_rows.append(raw)
+        train_rows.append(train_r)
+
+        if buffer is not None:
+            for i, a in enumerate(env.agent_ids):
+                c_obs = critic_obs if critic_input == "global" else obs[a]
+                buffer.add(
+                    agent_id=a,
+                    local_obs=obs[a],
+                    global_obs=c_obs,
+                    action=int(action[i].item()),
+                    logprob=float(logprob[i].item()),
+                    reward=float(train_r[i]) / C.REWARD_SCALE,
+                    value=float(value[i].item()),
+                    done=done,
+                )
+        if next_obs:
+            obs = next_obs
+        n += 1
+
+    rec = EpisodeRecord(
+        omega_id=int(omega.omega_id),
+        n_steps=n,
+        raw_rewards=np.stack(raw_rows),
+        train_rewards=np.stack(train_rows),
+        measures={k: np.stack(v) for k, v in meas_rows.items()},
+        cycle_logs=env.cycle_logs(),
+        control_counters=env.control_counters(),
+        sim_metrics=env.get_simulation_progress_metrics(),
+        final_obs=obs,
+    )
+    if injector is not None:
+        rec.risk_summary = injector.summary()
+        rec.risk_events_per_agent = injector.events_per_agent()
+        rec.risk_events = injector.export_events()
+    else:
+        rec.risk_summary = {"risk_events": 0, "risk_vehicle_slowdowns": 0}
+    return rec
+
+
+def finish_buffer(buffer, env, critic, rec: EpisodeRecord, critic_input: str, device) -> Dict[str, float]:
+    """Reward normalisation (paper Table: per-episode uncentred std scaling,
+    clip) and GAE with the unshaped critic targets."""
+    if C.REWARD_NORMALIZE:
+        reward_norm = buffer.normalize_rewards(
+            center=C.REWARD_NORM_CENTER, clip=C.REWARD_NORM_CLIP, eps=C.REWARD_NORM_EPS
+        )
+    else:
+        reward_norm = {"reward_norm_enabled": 0, "reward_norm_mean": 0.0, "reward_norm_std": 1.0}
+    idx_b = torch.arange(env.num_agents, device=device)
+    with torch.no_grad():
+        _, critic_b = _critic_batch(env, rec.final_obs, critic_input, device)
+        v = critic(critic_b, idx_b).cpu().numpy()
+    last_v = {a: float(v[i]) for i, a in enumerate(env.agent_ids)}
+    buffer.compute_gae(last_v, gamma=C.GAMMA, gae_lambda=C.GAE_LAMBDA, device=device)
+    return reward_norm
+
+
+def phase_duration_stats(cycle_logs: Dict[str, List[dict]], agent_ids, num_phases: int = 3) -> Dict[str, Dict]:
+    """Per intersection: min / max / mean green seconds of each phase over cycles."""
+    out = {}
+    for a in agent_ids:
+        logs = cycle_logs.get(a, [])
+        stats = {}
+        for p in range(num_phases):
+            vals = np.asarray([c.get(f"green_{p}", 0.0) for c in logs], dtype=np.float64)
+            stats[f"phase{p}_green_min"] = float(vals.min()) if vals.size else float("nan")
+            stats[f"phase{p}_green_max"] = float(vals.max()) if vals.size else float("nan")
+            stats[f"phase{p}_green_mean"] = float(vals.mean()) if vals.size else float("nan")
+        stats["num_cycles"] = len(logs)
+        out[a] = stats
+    return out

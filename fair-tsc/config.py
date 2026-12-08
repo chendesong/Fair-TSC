@@ -1,9 +1,13 @@
 """
-Fair-TSC global configuration.
+Fair-TSC global configuration (paper: code_reference.tex; change list Sec. 1).
 
-Set FAIR_TSC_FAIRNESS_ENABLED=0 to run the vanilla MAPPO calibration pass.
-That pass logs T_inter and T_intra; copy the final-episode means into
-T_INTER_0 and T_INTRA_0 before the formal Fair-TSC run.
+Every value can be overridden with a FAIR_TSC_* environment variable so the
+CPU server runs can be scripted without editing this file.
+
+Removed relative to the previous version (change list 1.6-1.8, 2.1-2.3):
+intra-intersection fairness and phase-service intervals, alpha,
+T_inter_0 / T_intra_0 normalisation, eps_ell, eps_T, the V_UE / V_NC
+reference critic, synthetic demand levels.
 """
 
 import os
@@ -11,12 +15,15 @@ import time
 
 
 def _env_bool(name: str, default: str) -> bool:
-    return os.environ.get(name, default).lower() not in {
-        "0", "false", "no", "off"
-    }
+    return os.environ.get(name, default).lower() not in {"0", "false", "no", "off"}
 
 
-# Paths
+def _env_float_or_none(name: str):
+    raw = os.environ.get(name, "").strip()
+    return None if raw == "" else float(raw)
+
+
+# ── Paths ────────────────────────────────────────────────────────────
 if os.environ.get("FAIR_TSC_BASE_DIR"):
     BASE_DIR = os.environ["FAIR_TSC_BASE_DIR"]
 elif os.name == "nt":
@@ -25,72 +32,89 @@ else:
     BASE_DIR = os.path.expanduser("~/sumo-rl")
 
 
-# Network and demand
-DEMAND_LEVELS = {
-    "low",
-    "medium",
-    "high",
-    "ultra_stress",
-    "curriculum_lmh",
-    "curriculum_lmhu",
-    "curriculum_lmhu_ped",
-    "curriculum_mhu",
-}
-DEMAND_LEVEL = os.environ.get("FAIR_TSC_DEMAND", "curriculum_mhu").lower()
-if DEMAND_LEVEL not in DEMAND_LEVELS:
-    raise ValueError(f"FAIR_TSC_DEMAND must be one of: {', '.join(sorted(DEMAND_LEVELS))}")
-
-_NET_NAME = (
-    "4x4_ped_yellow.net.xml"
-    if DEMAND_LEVEL in {
-        "ultra_stress",
-        "curriculum_lmh",
-        "curriculum_lmhu",
-        "curriculum_lmhu_ped",
-        "curriculum_mhu",
-    }
-    else "4x4.net.xml"
-)
+# ── Network and real demand (change list 1.19) ───────────────────────
+# Only the real NYC 28x7 blocks are used.  Each omega = (block, k) is one
+# route file; k is both the 2/3 thinning seed and the SUMO seed.
 NET_FILE = os.environ.get(
     "FAIR_TSC_NET_FILE",
-    os.path.join(BASE_DIR, "nets/4x4grid", _NET_NAME),
+    os.path.join(BASE_DIR, "nets/4x4grid/4x4_ped_yellow.net.xml"),
 )
-ROUTE_FILE = os.environ.get(
-    "FAIR_TSC_ROUTE_FILE",
-    os.path.join(BASE_DIR, f"nets/4x4grid/4x4_{DEMAND_LEVEL}.rou.xml"),
+MANIFEST = os.environ.get(
+    "FAIR_TSC_MANIFEST",
+    os.path.join(BASE_DIR, "nets/4x4grid/real_split/manifest.csv"),
 )
+SCENARIO_TAG = "4x4_nyc_real"
 
 
-# Training mode
-_fairness_env = os.environ.get("FAIR_TSC_FAIRNESS_ENABLED", os.environ.get("FAIRNESS_ENABLED", "1"))
-FAIRNESS_ENABLED = _env_bool("FAIR_TSC_FAIRNESS_ENABLED", _fairness_env)
-SEED = int(os.environ.get("FAIR_TSC_SEED", "42"))
+# ── Training mode switches (change list 1.17) ────────────────────────
+# FAIRNESS_TYPE
+#   none            : pure MAPPO (efficiency only, same cyclic control)
+#   sacrifice_theil : Fair-TSC (Theil of sacrifice gaps + PID constraint)
+#   abs_queue       : absolute fairness (FairSignal-style reward term
+#                     -sigma * sum_l q_l^2)
+#   minimax         : worst intersection, cost = max_i mean queue_i, PID
+FAIRNESS_TYPE = os.environ.get("FAIR_TSC_FAIRNESS_TYPE", "sacrifice_theil").lower()
+if FAIRNESS_TYPE not in {"none", "sacrifice_theil", "abs_queue", "minimax"}:
+    raise ValueError("FAIR_TSC_FAIRNESS_TYPE must be one of: none, sacrifice_theil, abs_queue, minimax")
+# CREDIT: temporal = Gamma(t) (paper Eq. fair_step); none = charge the whole
+# episode cost to every step (A - lambda * C_fair).
+CREDIT = os.environ.get("FAIR_TSC_CREDIT", "temporal").lower()
+if CREDIT not in {"temporal", "none"}:
+    raise ValueError("FAIR_TSC_CREDIT must be one of: temporal, none")
+# LAMBDA: pid = PID-Lagrangian (paper Eq. pid_lambda); fixed = FIXED_LAMBDA.
+LAMBDA_MODE = os.environ.get("FAIR_TSC_LAMBDA", "pid").lower()
+if LAMBDA_MODE not in {"pid", "fixed"}:
+    raise ValueError("FAIR_TSC_LAMBDA must be one of: pid, fixed")
+# Provisional defaults (recorded in the change list, Sec. 10; recalibrate
+# once pure MAPPO / Fair-TSC runs exist):
+#   FIXED_LAMBDA    E3 no-PID ablation; replace by the mean late-training
+#                   lambda of the Fair-TSC PID runs
+#   ABS_QUEUE_SIGMA E2 absolute fairness weight, sized so the squared-queue
+#                   term is roughly 10-20 % of the person-queue reward
+FIXED_LAMBDA = float(os.environ.get("FAIR_TSC_FIXED_LAMBDA", "1.0"))
+ABS_QUEUE_SIGMA = float(os.environ.get("FAIR_TSC_ABS_QUEUE_SIGMA", "0.05"))
+
+SEED = int(os.environ.get("FAIR_TSC_SEED", "24"))   # training-run seed (not omega)
 
 _TS = time.strftime("%Y%m%d_%H%M")
-RUN_PREFIX = "fair_tsc" if FAIRNESS_ENABLED else "mappo_calib"
 RUN_TAG = os.environ.get("FAIR_TSC_RUN_TAG", "").strip()
 _RUN_TAG_PART = f"_{RUN_TAG}" if RUN_TAG else ""
-RUN_NAME = f"{RUN_PREFIX}_4x4_{DEMAND_LEVEL}_s{SEED}{_RUN_TAG_PART}_{_TS}"
-OUTPUT_DIR = os.path.join(BASE_DIR, "outputs", RUN_NAME)
-CKPT_DIR = os.path.join(BASE_DIR, "checkpoints", RUN_NAME)
+OUTPUT_ROOT = os.environ.get("FAIR_TSC_OUTPUT_ROOT", os.path.join(BASE_DIR, "outputs"))
+CKPT_ROOT = os.environ.get("FAIR_TSC_CKPT_ROOT", os.path.join(BASE_DIR, "checkpoints"))
 
 
-# SUMO simulation
-NUM_SECONDS = int(os.environ.get("FAIR_TSC_NUM_SECONDS", "3600"))
-DELTA_TIME = int(os.environ.get("FAIR_TSC_DELTA_TIME", "10"))
-MIN_GREEN = int(os.environ.get("FAIR_TSC_MIN_GREEN", "5"))
+def run_name(method: str) -> str:
+    return f"{method}_{SCENARIO_TAG}_s{SEED}{_RUN_TAG_PART}_{_TS}"
+
+
+# ── SUMO simulation and signal timing (paper Table params) ───────────
+NUM_SECONDS = int(os.environ.get("FAIR_TSC_NUM_SECONDS", "3600"))      # T_ep
+DELTA_TIME = int(os.environ.get("FAIR_TSC_DELTA_TIME", "10"))          # Delta t
+YELLOW_TIME = int(os.environ.get("FAIR_TSC_YELLOW_TIME", "5"))         # y
+MIN_GREEN = int(os.environ.get("FAIR_TSC_MIN_GREEN", "5"))             # g_min
+PED_MIN_GREEN = int(os.environ.get("FAIR_TSC_PED_MIN_GREEN", "12"))    # g_p,min
+CYCLE_LENGTH = int(os.environ.get("FAIR_TSC_CYCLE_LENGTH", "90"))      # T_cyc
+# cyclic = paper control (hold/advance); acyclic = legacy phase selection
+CONTROL_MODE = os.environ.get("FAIR_TSC_CONTROL_MODE", "cyclic").lower()
+if CONTROL_MODE not in {"cyclic", "acyclic"}:
+    raise ValueError("FAIR_TSC_CONTROL_MODE must be cyclic or acyclic")
 TIME_TO_TELEPORT = int(os.environ.get("FAIR_TSC_TIME_TO_TELEPORT", "600"))
 USE_GUI = False
 LIBSUMO = True
-STEPS_PER_EPISODE = NUM_SECONDS // DELTA_TIME
+STEPS_PER_EPISODE = NUM_SECONDS // DELTA_TIME                          # N_step
+if CONTROL_MODE == "cyclic":
+    if CYCLE_LENGTH % DELTA_TIME != 0 or NUM_SECONDS % CYCLE_LENGTH != 0:
+        raise ValueError("T_cyc must divide T_ep and be a multiple of delta_time")
+    STEPS_PER_CYCLE = CYCLE_LENGTH // DELTA_TIME                       # |K_m|
+    NUM_CYCLES = NUM_SECONDS // CYCLE_LENGTH                           # M
+else:
+    STEPS_PER_CYCLE = STEPS_PER_EPISODE
+    NUM_CYCLES = 1
 
 
-# Reward
-PED_REWARD_MODE = os.environ.get("FAIR_TSC_PED_REWARD_MODE", "queue").lower()
-if PED_REWARD_MODE not in {"queue", "wait", "queue_wait"}:
-    raise ValueError("FAIR_TSC_PED_REWARD_MODE must be one of: queue, wait, queue_wait")
-OMEGA_P = float(os.environ.get("FAIR_TSC_OMEGA_P", "1.0"))
-OMEGA_PED_WAIT = float(os.environ.get("FAIR_TSC_OMEGA_PED_WAIT", "0.02"))
+# ── Reward (paper Eq. reward; change list 1.13) ──────────────────────
+PSI_OCC = float(os.environ.get("FAIR_TSC_PSI_OCC", "1.5"))
+# Reward processing used by every learning method (paper Table params)
 REWARD_SCALE = 30.0
 REWARD_NORMALIZE = _env_bool("FAIR_TSC_REWARD_NORMALIZE", "1")
 REWARD_NORM_CENTER = _env_bool("FAIR_TSC_REWARD_NORM_CENTER", "0")
@@ -98,52 +122,79 @@ REWARD_NORM_CLIP = float(os.environ.get("FAIR_TSC_REWARD_NORM_CLIP", "10.0"))
 REWARD_NORM_EPS = 1e-8
 
 
-# Dual-level fairness and PID adaptive penalty
-FAIR_ALPHA = float(os.environ.get("FAIR_TSC_ALPHA", "0.5"))
-FAIR_CREDIT_MODE = os.environ.get("FAIR_TSC_CREDIT_MODE", "per_agent").lower()
-if FAIR_CREDIT_MODE not in {"per_agent", "global", "none"}:
-    raise ValueError("FAIR_TSC_CREDIT_MODE must be one of: per_agent, global, none")
-
-# Calibration references. Environment variables still take precedence; the
-# LMHU intra reference is fixed from the seed-45/46 intra-only sensitivity run.
-_DEFAULT_T_INTER_0 = {
-    "curriculum_lmhu": "0.15",
+# ── Pedestrian non-compliance (change list 1.22, 2.6) ────────────────
+# yang2015_homog  : Yang et al. 2015, model without individual differences
+# yang2015_hetero : same paper, model with individual differences (E4)
+_VIOL_PRESETS = {
+    "yang2015_homog": (51.4, 1.11, 0.079 / 2.0),
+    "yang2015_hetero": (10.2, 2.81, 0.306 / 2.0),
 }
-_DEFAULT_T_INTRA_0 = {
-    "curriculum_lmhu": "0.219",
-}
-T_INTER_0 = float(os.environ.get("FAIR_TSC_T_INTER_0", _DEFAULT_T_INTER_0.get(DEMAND_LEVEL, "1.0")))
-T_INTRA_0 = float(os.environ.get("FAIR_TSC_T_INTRA_0", _DEFAULT_T_INTRA_0.get(DEMAND_LEVEL, "1.0")))
-UE_CKPT = os.environ.get("FAIR_TSC_UE_CKPT", "").strip()
-INIT_MARL_FROM_UE_CKPT = _env_bool("FAIR_TSC_INIT_MARL_FROM_UE_CKPT", "0")
+VIOL_MODEL = os.environ.get("FAIR_TSC_VIOL_MODEL", "yang2015_homog").lower()
+if VIOL_MODEL not in _VIOL_PRESETS:
+    raise ValueError(f"FAIR_TSC_VIOL_MODEL must be one of {sorted(_VIOL_PRESETS)}")
+_eta, _nu, _beta = _VIOL_PRESETS[VIOL_MODEL]
+VIOL_ETA_W = float(os.environ.get("FAIR_TSC_VIOL_ETA_W", _eta))      # code: lambda_w
+VIOL_NU_W = float(os.environ.get("FAIR_TSC_VIOL_NU_W", _nu))         # code: k_w
+VIOL_BETA_F = float(os.environ.get("FAIR_TSC_VIOL_BETA_F", _beta))
+# Violations are generated in training and evaluation (change list 1.17).
+VIOLATIONS_ENABLED = _env_bool("FAIR_TSC_VIOLATIONS", "1")
 
-FAIR_C_TARGET = float(os.environ.get("FAIR_TSC_C_TARGET", "1.0"))
-FAIR_EPS = 1e-6
 
+# ── Fairness and PID (paper Table params) ────────────────────────────
+# Fair-TSC cost scale.  Default: raw T_inter (T_ref = 1, no normalisation).
+# Optional (pending, decided from experiment results): relative to pure MAPPO,
+#   C_fair = T_inter / T_ref,  Gamma(t) <- Gamma(t) / T_ref,
+# T_ref = mean T_inter of pure MAPPO (greedy, all train seeds, 40 train
+# omegas), from compute_t_ref.py; then C_tar is relative (e.g. 0.8).
+# Give FAIR_TSC_T_REF (number) or FAIR_TSC_T_REF_FILE (t_ref.json).
+def _load_t_ref():
+    v = os.environ.get("FAIR_TSC_T_REF", "").strip()
+    if v:
+        return float(v)
+    path = os.environ.get("FAIR_TSC_T_REF_FILE", "").strip()
+    if path:
+        import json
+        with open(path, encoding="utf-8") as f:
+            return float(json.load(f)["T_ref"])
+    return 1.0
+
+
+T_REF = _load_t_ref()
+T_REF_FILE = os.environ.get("FAIR_TSC_T_REF_FILE", "").strip()
+# C_tar on the raw T_inter scale.  Provisional 1.2 (= 0.8 x smoke-test
+# MAPPO T_inter ~1.5); recalibrate from pure MAPPO's T_inter, E4 sweeps it.
+FAIR_C_TARGET = float(os.environ.get("FAIR_TSC_C_TARGET", "1.2"))
+# C_tar for minimax (persons: max_i mean person queue).  Provisional; set
+# below pure MAPPO's value once known.
+MINIMAX_C_TARGET = float(os.environ.get("FAIR_TSC_MINIMAX_C_TARGET", "20.0"))
 PID_KP = float(os.environ.get("FAIR_TSC_PID_KP", "0.50"))
 PID_KI = float(os.environ.get("FAIR_TSC_PID_KI", "0.02"))
 PID_KD = float(os.environ.get("FAIR_TSC_PID_KD", "0.10"))
-PID_LAMBDA_MAX = float(os.environ.get("FAIR_TSC_PID_LAMBDA_MAX", "5.0"))
+PID_LAMBDA_MAX = float(os.environ.get("FAIR_TSC_PID_LAMBDA_MAX", "10.0"))
 PID_INTEGRAL_MAX = float(os.environ.get("FAIR_TSC_PID_INTEGRAL_MAX", "20.0"))
 PID_EMA_BETA = float(os.environ.get("FAIR_TSC_PID_EMA_BETA", "0.9"))
-_fixed_lambda_env = os.environ.get("FAIR_TSC_FIXED_LAMBDA", "").strip()
-FIXED_LAMBDA = None if _fixed_lambda_env == "" else float(_fixed_lambda_env)
+# eps_delta: sacrifice-gap stabiliser, persons per decision epoch
+THEIL_EPS = float(os.environ.get("FAIR_TSC_THEIL_EPS", "1e-6"))
 
-# If a phase is activated fewer than twice in one episode, treat its
-# service interval as the full episode horizon.
-PHASE_UNSERVED_INTERVAL = NUM_SECONDS
+# Non-cooperative reference pi_NC (change list 1.10-1.12, 1.19 steps 2-3)
+NC_DIR = os.environ.get("FAIR_TSC_NC_DIR", "").strip()   # dir with per-omega NC records
 
 
-# Training schedule
-T_WARM = int(os.environ.get("FAIR_TSC_T_WARM", "7200"))
-TOTAL_STEPS = int(os.environ.get("FAIR_TSC_TOTAL_STEPS", "300000"))
-ROLLOUT_LENGTH = int(os.environ.get("FAIR_TSC_ROLLOUT_LENGTH", "720"))
+# ── Training schedule ────────────────────────────────────────────────
+TOTAL_STEPS = int(os.environ.get("FAIR_TSC_TOTAL_STEPS", str(300 * 360)))   # 300 episodes
 PPO_EPOCHS = 10
 MINIBATCH_SIZE = int(os.environ.get("FAIR_TSC_MINIBATCH_SIZE", "1024"))
-BATCH_SIZE = ROLLOUT_LENGTH * 16
+SAVE_CKPT_EVERY_N = int(os.environ.get("FAIR_TSC_SAVE_CKPT_EVERY_N", "25"))
+# IPPO convergence check (change list 1.10): every N episodes evaluate the
+# frozen current policy on one fixed train omega per train block.
+CONV_EVAL_EVERY_N = int(os.environ.get("FAIR_TSC_CONV_EVAL_EVERY_N", "10"))
+CONV_EVAL_K = int(os.environ.get("FAIR_TSC_CONV_EVAL_K", "0"))
+# Greedy (argmax) or sampled actions when a frozen policy is run
+# (NC records, convergence checks, val/test evaluation).
+EVAL_DETERMINISTIC = _env_bool("FAIR_TSC_EVAL_DETERMINISTIC", "1")
 
 
-# Optimization
+# ── Optimisation (paper Table params) ────────────────────────────────
 ACTOR_LR = float(os.environ.get("FAIR_TSC_ACTOR_LR", "2e-4"))
 CRITIC_LR = float(os.environ.get("FAIR_TSC_CRITIC_LR", "5e-4"))
 GAMMA = 0.99
@@ -152,20 +203,14 @@ CLIP_EPS = 0.2
 ENTROPY_COEFF = 0.01
 VF_COEFF = 0.5
 GRAD_CLIP = 0.5
-TAU_TGT = 0.005
 
 
-# Network architecture
+# ── Networks ─────────────────────────────────────────────────────────
 ACTOR_HIDDEN = [256, 256]
 CRITIC_HIDDEN = [256, 256]
 NUM_AGENTS = 16
 
 
-# Theil numerical safety
-THEIL_EPS = float(os.environ.get("FAIR_TSC_THEIL_EPS", "1e-6"))
-THEIL_EMA_BETA = 0.9
-
-
-# Logging
-LOG_EVERY_N_EPISODES = 1
-SAVE_CKPT_EVERY_N = 50
+def snapshot() -> dict:
+    """All upper-case settings, for run_config.json (change list 1.21)."""
+    return {k: v for k, v in globals().items() if k.isupper() and not k.startswith("_")}

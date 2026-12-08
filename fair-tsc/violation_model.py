@@ -1,0 +1,456 @@
+"""Pedestrian non-compliance layer (paper Sec. "Stochastic Pedestrian
+Non-compliance Model").
+
+Every control interval, for each crosswalk z of intersection i:
+
+    Delta H = [ (w/eta_w)^nu_w - ([w - dt]_+/eta_w)^nu_w ]_+ * exp(-beta_f f)
+    p_step  = 1 - exp(-Delta H)
+    p_event = 1 - (1 - p_step)^q
+
+and a Bernoulli draw (common random number keyed by the omega seed, the
+decision epoch and the crosswalk) decides whether a red-light crossing event
+happens.  An event slows the lead vehicles on the lanes that conflict with
+the crosswalk.  Violations are never part of the reward.
+
+eta_w / nu_w / beta_f are read from TrafficSignal (lambda_w / k_w / beta_f),
+which config.py sets (Yang et al. 2015 by default).
+
+f_{i,z}(t) is the measured conflicting vehicle flow of crosswalk z over the
+control interval that just ended, in veh/min: the number of vehicles that
+left an incoming lane into a movement whose path conflicts with z, times
+60 / Delta t.  Counted every simulation second (step_second).
+
+Moved here unchanged from risk_aware_sim.py so the training/evaluation
+pipeline does not import the legacy V_UE evaluator; risk_aware_sim.py
+re-exports these names.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from collections import Counter
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import config as C
+
+
+@dataclass
+class RiskConfig:
+    """Violation layer parameters (paper Table params, "Vehicle dynamics").
+
+    IDM-type yielding (paper Eq. car_following_yield / desired_gap):
+        G*  = G0 + v tau + v dv / (2 sqrt(a b)),  dv = v (virtual leader stopped)
+        d   = min(b_max, a [(G*/G)^2 - 1]_+),     applied every second
+    for the first approaching vehicle on each conflict lane, during
+    yield_duration_s after the event.  G = distance to the stop line.
+    """
+
+    hazard_multiplier: float = 1.0
+    conflict_distance_m: float = 6.0     # crossing-path geometry tolerance for conflict lanes
+    # IDM parameters (paper Table params)
+    a_cf: float = 2.6
+    b_comf: float = 4.5
+    tau_cf: float = 1.0
+    g0: float = 2.5
+    b_max: float = 3.0
+    yield_duration_s: float = 5.0
+
+
+class RiskEventInjector:
+    """Inject wait-time-driven pedestrian disruption events into SUMO."""
+
+    def __init__(
+        self,
+        env,
+        cfg: RiskConfig,
+        seed: int,
+        event_plan: Optional[set[Tuple[int, str]]] = None,
+        horizon_seconds: float = C.NUM_SECONDS,
+    ):
+        self.env = env
+        self.cfg = cfg
+        self.seed = int(seed)
+        self.event_plan = event_plan
+        self.horizon_seconds = float(horizon_seconds)
+        self.events: List[Dict] = []
+        self._conflict_lane_cache: Dict[Tuple[str, str], List[str]] = {}
+        self.num_events = 0
+        self.num_vehicle_slowdowns = 0
+        self.active: List[Dict] = []          # active yielding constraints
+        self.max_yield_decel = 0.0
+        # measured conflicting flow: (ts, crossing) -> vehicles this interval
+        self._move_cache: Dict[Tuple[str, str], set] = {}
+        self._in_lanes: Dict[str, List[str]] = {}
+        self._prev_on_lane: Dict[str, set] = {}
+        self._flow_count: Dict[Tuple[str, str], int] = {}
+        self.flow_log: List[Tuple[float, str, str, float]] = []
+        sumo_env = env._walk_to_sumo_env()
+        for ts in sumo_env.traffic_signals.values():
+            self._init_flow_tracking(ts)
+        sumo_env.step_callbacks.append(self.step_second)
+
+    def apply(self) -> None:
+        """Sample pedestrian events and slow nearby vehicles if triggered."""
+        sumo_env = self.env._walk_to_sumo_env()
+        now = float(getattr(sumo_env, "sim_step", 0.0))
+
+        for agent_id, ts in sumo_env.traffic_signals.items():
+            try:
+                crossing_data = ts.get_pedestrian_data_per_crossing()
+            except Exception:
+                continue
+
+            for crossing_id, data in crossing_data.items():
+                flow = self._take_flow(ts, crossing_id, now)
+                queue = int(data.get("queue", 0) or 0)
+                max_wait = float(data.get("max_wait", 0.0) or 0.0)
+                if queue <= 0 or max_wait <= 0.0:
+                    continue
+
+                p_step = self._per_person_step_probability(ts, max_wait, flow)
+                p_event = 1.0 - (1.0 - p_step) ** queue
+                p_event = min(max(p_event, 0.0), 1.0)
+                step_key = self._step_key(now)
+                u_event = self._common_uniform(step_key, crossing_id)
+                if self.event_plan is None:
+                    triggered = u_event < p_event
+                else:
+                    triggered = (step_key, crossing_id) in self.event_plan
+                if not triggered:
+                    continue
+
+                lanes = self._conflict_lanes_for_crossing(ts, crossing_id)
+                event = {
+                    "time": now,
+                    "agent_id": agent_id,
+                    "crossing_id": crossing_id,
+                    "queue": queue,
+                    "max_wait": max_wait,
+                    "flow_veh_min": flow,
+                    "p_step": p_step,
+                    "p_event": p_event,
+                    "u_event": u_event,
+                    "conflict_lanes": " ".join(lanes),
+                    "vehicles_slowed": 0,
+                    "vehicle_ids": "",
+                    "max_decel": 0.0,
+                    "_veh": set(),
+                }
+                self.num_events += 1
+                self.events.append(event)
+                for lane in lanes:
+                    self.active.append(
+                        {"ts": ts, "lane": lane, "until": now + float(self.cfg.yield_duration_s), "event": event}
+                    )
+        # the constraint acts from the event time on
+        self._apply_constraints(now)
+
+    def _per_person_step_probability(self, ts, wait_time: float, flow: float) -> float:
+        """Convert the Cox-Weibull cumulative hazard into a one-step risk."""
+        dt = self._dt(ts)
+        prev_wait = max(float(wait_time) - dt, 0.0)
+        h_now = self._integrated_hazard(ts, wait_time, flow)
+        h_prev = self._integrated_hazard(ts, prev_wait, flow)
+        delta_h = max(h_now - h_prev, 0.0) * max(float(self.cfg.hazard_multiplier), 0.0)
+        return 1.0 - math.exp(-delta_h)
+
+    @staticmethod
+    def _integrated_hazard(ts, wait_time: float, conflicting_flow: float) -> float:
+        if wait_time <= 0.0:
+            return 0.0
+        lambda_w = max(float(ts.lambda_w), 1e-9)
+        k_w = max(float(ts.k_w), 1e-9)
+        beta_f = float(ts.beta_f)
+        deterrence = math.exp(-beta_f * max(float(conflicting_flow), 0.0))
+        return (float(wait_time) / lambda_w) ** k_w * deterrence
+
+    def _common_uniform(self, step: int, crossing_id: str) -> float:
+        """Common random number keyed by seed, time step, and crossing id."""
+        key = f"{self.seed}|{int(step)}|{crossing_id}".encode("utf-8")
+        digest = hashlib.blake2b(key, digest_size=8).digest()
+        return int.from_bytes(digest, byteorder="big", signed=False) / float(1 << 64)
+
+    def _step_key(self, sim_time: float) -> int:
+        return int(round(float(sim_time) / max(float(self.env.delta_time), 1e-9)))
+
+    # ── IDM-type yielding to the virtual leader at the crosswalk ──
+
+    def step_second(self) -> None:
+        """Called after every SUMO second by SumoEnvironment._sumo_step."""
+        sumo_env = self.env._walk_to_sumo_env()
+        for ts in sumo_env.traffic_signals.values():
+            self._count_departures(ts)
+        if not self.active:
+            return
+        now = float(sumo_env.sim_step)
+        self._apply_constraints(now)
+
+    # ── measured conflicting flow f_{i,z}(t) ──
+
+    def _dt(self, ts) -> float:
+        return float(getattr(ts, "delta_time", getattr(self.env, "delta_time", C.DELTA_TIME)) or C.DELTA_TIME)
+
+    def _init_flow_tracking(self, ts) -> None:
+        """Movements (incoming lane, outgoing edge) whose path conflicts with each crosswalk."""
+        sumo = ts.sumo
+        try:
+            controlled_links = sumo.trafficlight.getControlledLinks(ts.id)
+        except Exception:
+            controlled_links = []
+        links = []
+        for group in controlled_links:
+            for link in group:
+                if not link or len(link) < 2 or not link[0] or link[0].startswith(":"):
+                    continue
+                in_lane, out_lane = link[0], link[1]
+                via = link[2] if len(link) > 2 else ""
+                shape = self._lane_shape(sumo, via) or (self._lane_shape(sumo, in_lane) + self._lane_shape(sumo, out_lane))
+                try:
+                    out_edge = sumo.lane.getEdgeID(out_lane)
+                except Exception:
+                    continue
+                links.append((in_lane, out_edge, shape))
+        in_lanes = sorted({l for l, _e, _s in links})
+        self._in_lanes[str(ts.id)] = in_lanes
+        for crossing_id in ts.crossing_ids:
+            cshape = self._lane_shape(sumo, f"{crossing_id}_0") or self._lane_shape(sumo, crossing_id)
+            moves = set()
+            if cshape:
+                for in_lane, out_edge, shape in links:
+                    if shape and self._polyline_distance(shape, cshape) <= self.cfg.conflict_distance_m:
+                        moves.add((in_lane, out_edge))
+            self._move_cache[(str(ts.id), crossing_id)] = moves
+            self._flow_count[(str(ts.id), crossing_id)] = 0
+        for lane in in_lanes:
+            try:
+                self._prev_on_lane[lane] = set(sumo.lane.getLastStepVehicleIDs(lane))
+            except Exception:
+                self._prev_on_lane[lane] = set()
+
+    def _count_departures(self, ts) -> None:
+        """Vehicles that left an incoming lane since the last second crossed the stop line."""
+        sumo = ts.sumo
+        tid = str(ts.id)
+        for lane in self._in_lanes.get(tid, []):
+            try:
+                now_ids = set(sumo.lane.getLastStepVehicleIDs(lane))
+                in_edge = sumo.lane.getEdgeID(lane)
+            except Exception:
+                continue
+            gone = self._prev_on_lane.get(lane, set()) - now_ids
+            self._prev_on_lane[lane] = now_ids
+            for vid in gone:
+                try:
+                    road = sumo.vehicle.getRoadID(vid)
+                    if road == in_edge:          # lane change on the same approach
+                        continue
+                    if road.startswith(":"):     # inside the junction: next edge on the route
+                        route = sumo.vehicle.getRoute(vid)
+                        out_edge = route[sumo.vehicle.getRouteIndex(vid) + 1]
+                    else:
+                        out_edge = road
+                except Exception:
+                    continue
+                for crossing_id in ts.crossing_ids:
+                    key = (tid, crossing_id)
+                    if (lane, out_edge) in self._move_cache.get(key, ()):
+                        self._flow_count[key] += 1
+
+    def _take_flow(self, ts, crossing_id: str, now: float) -> float:
+        """f_{i,z} over the interval that just ended (veh/min); resets the counter."""
+        key = (str(ts.id), crossing_id)
+        n = self._flow_count.get(key, 0)
+        self._flow_count[key] = 0
+        f = n * 60.0 / self._dt(ts)
+        self.flow_log.append((now, str(ts.id), crossing_id, f))
+        return f
+
+    def _apply_constraints(self, now: float) -> None:
+        keep = []
+        for c in self.active:
+            if now >= c["until"] - 1e-9:
+                continue
+            keep.append(c)
+            self._yield_first_vehicle(c, now)
+        self.active = keep
+
+    def idm_yield_decel(self, speed: float, gap: float) -> float:
+        """d = min(b_max, a [(G*/G)^2 - 1]_+), virtual leader at rest."""
+        cfg = self.cfg
+        v = max(float(speed), 0.0)
+        g = max(float(gap), 0.1)
+        g_star = cfg.g0 + v * cfg.tau_cf + v * v / (2.0 * math.sqrt(cfg.a_cf * cfg.b_comf))
+        return min(cfg.b_max, cfg.a_cf * max((g_star / g) ** 2 - 1.0, 0.0))
+
+    def _yield_first_vehicle(self, c: Dict, now: float) -> None:
+        ts, lane = c["ts"], c["lane"]
+        sumo = ts.sumo
+        try:
+            vehicle_ids = list(sumo.lane.getLastStepVehicleIDs(lane))
+        except Exception:
+            return
+        if not vehicle_ids:
+            return
+        lane_len = float(ts.lanes_length.get(lane, sumo.lane.getLength(lane)))
+        lead, lead_pos = None, -1.0
+        for vid in vehicle_ids:
+            try:
+                pos = float(sumo.vehicle.getLanePosition(vid))
+            except Exception:
+                continue
+            if pos > lead_pos:
+                lead, lead_pos = vid, pos
+        if lead is None:
+            return
+        speed = float(sumo.vehicle.getSpeed(lead))
+        decel = self.idm_yield_decel(speed, lane_len - lead_pos)
+        if decel <= 0.0 or speed <= 0.0:
+            return
+        try:
+            sumo.vehicle.slowDown(lead, max(speed - decel * 1.0, 0.0), 1.0)
+        except Exception:
+            return
+        ev = c["event"]
+        if lead not in ev["_veh"]:
+            ev["_veh"].add(lead)
+            ev["vehicles_slowed"] = len(ev["_veh"])
+            ev["vehicle_ids"] = " ".join(sorted(ev["_veh"]))
+            self.num_vehicle_slowdowns += 1
+        ev["max_decel"] = max(ev["max_decel"], decel)
+        self.max_yield_decel = max(self.max_yield_decel, decel)
+
+    def _conflict_lanes_for_crossing(self, ts, crossing_id: str) -> List[str]:
+        key = (str(ts.id), str(crossing_id))
+        cached = self._conflict_lane_cache.get(key)
+        if cached is not None:
+            return cached
+
+        sumo = ts.sumo
+        crossing_shape = self._lane_shape(sumo, f"{crossing_id}_0") or self._lane_shape(sumo, crossing_id)
+        lanes = set()
+        if crossing_shape:
+            try:
+                controlled_links = sumo.trafficlight.getControlledLinks(ts.id)
+            except Exception:
+                controlled_links = []
+            for link_group in controlled_links:
+                for link in link_group:
+                    if not link:
+                        continue
+                    in_lane = link[0] if len(link) > 0 else ""
+                    out_lane = link[1] if len(link) > 1 else ""
+                    via_lane = link[2] if len(link) > 2 else ""
+                    path_shape = self._lane_shape(sumo, via_lane)
+                    if not path_shape:
+                        path_shape = self._lane_shape(sumo, in_lane) + self._lane_shape(sumo, out_lane)
+                    if in_lane and path_shape and self._polyline_distance(path_shape, crossing_shape) <= self.cfg.conflict_distance_m:
+                        lanes.add(in_lane)
+
+        if not lanes:
+            lanes.update(getattr(ts, "lanes", []))
+        ordered = [lane for lane in getattr(ts, "lanes", []) if lane in lanes]
+        self._conflict_lane_cache[key] = ordered
+        return ordered
+
+    @staticmethod
+    def _lane_shape(sumo, lane_id: str) -> List[Tuple[float, float]]:
+        if not lane_id:
+            return []
+        try:
+            return [(float(x), float(y)) for x, y in sumo.lane.getShape(lane_id)]
+        except Exception:
+            return []
+
+    @classmethod
+    def _polyline_distance(
+        cls,
+        a: Sequence[Tuple[float, float]],
+        b: Sequence[Tuple[float, float]],
+    ) -> float:
+        if not a or not b:
+            return float("inf")
+        if len(a) == 1 and len(b) == 1:
+            return math.hypot(a[0][0] - b[0][0], a[0][1] - b[0][1])
+        if len(a) == 1:
+            return min(cls._point_segment_distance(a[0], b[j], b[j + 1]) for j in range(len(b) - 1))
+        if len(b) == 1:
+            return min(cls._point_segment_distance(b[0], a[i], a[i + 1]) for i in range(len(a) - 1))
+        return min(
+            cls._segment_distance(a[i], a[i + 1], b[j], b[j + 1])
+            for i in range(len(a) - 1)
+            for j in range(len(b) - 1)
+        )
+
+    @classmethod
+    def _segment_distance(cls, a, b, c, d) -> float:
+        if cls._segments_intersect(a, b, c, d):
+            return 0.0
+        return min(
+            cls._point_segment_distance(a, c, d),
+            cls._point_segment_distance(b, c, d),
+            cls._point_segment_distance(c, a, b),
+            cls._point_segment_distance(d, a, b),
+        )
+
+    @classmethod
+    def _segments_intersect(cls, a, b, c, d) -> bool:
+        def orient(p, q, r):
+            return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+        def on_segment(p, q, r):
+            return (
+                min(p[0], r[0]) - 1e-9 <= q[0] <= max(p[0], r[0]) + 1e-9
+                and min(p[1], r[1]) - 1e-9 <= q[1] <= max(p[1], r[1]) + 1e-9
+            )
+
+        o1, o2 = orient(a, b, c), orient(a, b, d)
+        o3, o4 = orient(c, d, a), orient(c, d, b)
+        if o1 * o2 < 0.0 and o3 * o4 < 0.0:
+            return True
+        if abs(o1) <= 1e-9 and on_segment(a, c, b):
+            return True
+        if abs(o2) <= 1e-9 and on_segment(a, d, b):
+            return True
+        if abs(o3) <= 1e-9 and on_segment(c, a, d):
+            return True
+        if abs(o4) <= 1e-9 and on_segment(c, b, d):
+            return True
+        return False
+
+    @staticmethod
+    def _point_segment_distance(p, a, b) -> float:
+        px, py = p
+        ax, ay = a
+        bx, by = b
+        dx, dy = bx - ax, by - ay
+        denom = dx * dx + dy * dy
+        if denom <= 1e-12:
+            return math.hypot(px - ax, py - ay)
+        t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / denom))
+        qx, qy = ax + t * dx, ay + t * dy
+        return math.hypot(px - qx, py - qy)
+
+    def export_events(self) -> List[Dict]:
+        return [{k: v for k, v in e.items() if not k.startswith("_")} for e in self.events]
+
+    def events_per_agent(self) -> Dict[str, int]:
+        return dict(Counter(str(e["agent_id"]) for e in self.events))
+
+    def summary(self) -> Dict[str, float]:
+        return {
+            "risk_events": int(self.num_events),
+            "risk_vehicle_slowdowns": int(self.num_vehicle_slowdowns),
+            "risk_events_per_hour": float(self.num_events) * 3600.0 / max(self.horizon_seconds, 1.0),
+            "risk_max_yield_decel": float(self.max_yield_decel),
+            "risk_mean_flow_veh_min": (
+                sum(f for *_r, f in self.flow_log) / len(self.flow_log) if self.flow_log else 0.0
+            ),
+            "risk_max_flow_veh_min": max((f for *_r, f in self.flow_log), default=0.0),
+            "risk_slowdowns_per_event": (
+                float(self.num_vehicle_slowdowns) / float(self.num_events)
+                if self.num_events
+                else 0.0
+            ),
+        }

@@ -9,9 +9,11 @@ Standard PPO-clip + value-loss + entropy bonus. Advantage normalisation
 is applied per minibatch. No target network (standard PPO; paper Eq. 33's
 target network is a non-standard MAPPO addition we omit for v1).
 
-The "fair advantage" augmentation (paper Eq. 28) is NOT applied here —
-it is computed in train.py BEFORE handing the buffer to ppo_update(),
-so this function stays a clean reusable PPO core.
+The fairness credit is NOT applied here.  The training loop normalises
+the efficiency advantage over the episode batch, subtracts lambda_k *
+Gamma(t) (fairness.normalize_advantages / apply_fair_credit) and then
+calls ppo_update(..., normalize_adv=False): normalising again here would
+remove the credit (change list 1.16).
 """
 
 from typing import Dict

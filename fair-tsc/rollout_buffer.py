@@ -9,7 +9,8 @@ produce advantages & returns. Used twice:
 
 Each transition stored:
     local_obs   [D_l]    : actor input
-    global_obs  [D_g]    : critic input  (concat of all agents' local_obs)
+    global_obs  [D_g]    : critic input  (MAPPO: concat of all local_obs;
+                           IPPO: the agent's own local_obs)
     agent_idx   ()       : 0..N-1, for one-hot in shared networks
     action      ()       : int
     logprob     ()       : float
@@ -151,6 +152,7 @@ class RolloutBuffer:
         all_local, all_global, all_idx = [], [], []
         all_act, all_logp, all_val = [], [], []
         all_adv, all_ret, all_cp, all_cs = [], [], [], []
+        all_step = []
 
         for aid in self.agent_ids:
             t = self.trajs[aid]
@@ -185,6 +187,7 @@ class RolloutBuffer:
             all_ret   .append(returns)
             all_cp    .append(np.asarray(t.c_p, dtype=np.float32))
             all_cs    .append(np.asarray(t.c_s, dtype=np.float32))
+            all_step  .append(np.arange(T, dtype=np.int64))   # decision epoch t
 
         self.flat = {
             "local_obs":  torch.from_numpy(np.concatenate(all_local)).to(device),
@@ -197,6 +200,7 @@ class RolloutBuffer:
             "return":     torch.from_numpy(np.concatenate(all_ret)).to(device),
             "c_p":        torch.from_numpy(np.concatenate(all_cp)).to(device),
             "c_s":        torch.from_numpy(np.concatenate(all_cs)).to(device),
+            "step_idx":   torch.from_numpy(np.concatenate(all_step)).to(device),
         }
 
     # ─────────────────────────────────────────────────────────────────

@@ -1,21 +1,42 @@
-"""Dual-level fairness utilities for Fair-TSC.
+"""Inter-intersection fairness for Fair-TSC (paper Sec. "Inter-Intersection
+Fairness Objective" and "Fairness-Aware MAPPO Optimization").
 
-This module replaces the old multi-constraint penalty code.  It keeps
-the inter-intersection sacrifice-gap Theil metric, adds intra-intersection
-phase-service fairness, and controls one adaptive fairness weight with a
-PID-style controller.
+Sacrifice gaps are computed from realized returns (Monte-Carlo), not from a
+reference critic:
+
+    delta_i(t)   = R_i^NC(t; omega_k) - R_i(t)                      (per step)
+    bar_delta_i  = [ G_i^NC(omega_k) - G_i^MARL(omega_k) ]_+ / N_step   (Eq. gap)
+    T_inter      = Theil-T over bar_delta_i + eps_delta              (Eq. theil)
+
+Temporal credit (Eq. fair_step), cycles m = 1..M synchronised over agents:
+
+    bar_delta_i^(m) = [ sum_{t <= end of cycle m} delta_i(t) ]_+ / N_m
+    T^(m)           = Theil(bar_delta^(m)),  T^(0) = 0,  T^(M) = T_inter
+    r_m             = T^(m) - T^(m-1)        (may be negative, not clipped)
+    Gamma(t)        = T_inter - T^(m(t)-1)   (shared by all agents)
+
+    A_i^fair(t) = A_norm_i(t) - lambda_k * Gamma(t)                  (Eq. fair_credit)
+
+The efficiency advantage is normalised BEFORE the fairness term is
+subtracted (change list 1.16); ppo_update() must then run with
+normalize_adv=False.
+
+Rewards used here are RAW env rewards (persons, before /REWARD_SCALE and
+before reward normalisation), so eps_delta is in persons per epoch.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Callable, Dict, Mapping, Optional
 
 import numpy as np
 
 
+# ── Theil index ──────────────────────────────────────────────────────
+
 def theil_t_index(values: np.ndarray, eps: float = 1e-6) -> float:
-    """Return Theil-T over non-negative values."""
+    """Theil-T of non-negative values with stabiliser eps (eps_delta)."""
     x = np.maximum(np.asarray(values, dtype=np.float64), 0.0) + eps
     if x.size == 0:
         return 0.0
@@ -26,180 +47,125 @@ def theil_t_index(values: np.ndarray, eps: float = 1e-6) -> float:
     return float(np.mean(ratio * np.log(ratio)))
 
 
-def theil_t_contributions(values: np.ndarray, eps: float = 1e-6) -> np.ndarray:
-    """Per-item Theil terms whose mean equals :func:`theil_t_index`."""
-    x = np.maximum(np.asarray(values, dtype=np.float64), 0.0) + eps
-    if x.size == 0:
-        return np.zeros(0, dtype=np.float32)
-    mean = float(x.mean())
-    if mean <= 0.0:
-        return np.zeros_like(x, dtype=np.float32)
-    ratio = x / mean
-    return (ratio * np.log(ratio)).astype(np.float32)
+# ── Sacrifice gaps (Monte-Carlo, change list 1.12) ───────────────────
+
+def sacrifice_gaps(rewards_nc_tn: np.ndarray, rewards_tn: np.ndarray) -> np.ndarray:
+    """bar_delta_i = [G_i^NC - G_i^MARL]_+ / N_step from [T, N] raw rewards."""
+    nc = np.asarray(rewards_nc_tn, dtype=np.float64)
+    mr = np.asarray(rewards_tn, dtype=np.float64)
+    if nc.shape != mr.shape:
+        raise ValueError(f"NC record shape {nc.shape} != rollout shape {mr.shape}")
+    n_step = nc.shape[0]
+    return np.maximum(nc.sum(axis=0) - mr.sum(axis=0), 0.0) / float(n_step)
 
 
-def theil_t_batch(values_per_step: np.ndarray, eps: float = 1e-6) -> float:
-    """Diagnostic: average per-step Theil over a [T, N] array."""
-    arr = np.asarray(values_per_step, dtype=np.float32)
-    if arr.ndim == 1:
-        return theil_t_index(arr, eps)
-    return float(np.mean([theil_t_index(arr[t], eps) for t in range(arr.shape[0])]))
+# ── Temporal credit (change list 1.14) ───────────────────────────────
+
+def _prefix_credit(
+    per_step_tn: np.ndarray,
+    steps_per_cycle: int,
+    prefix_cost: Callable[[np.ndarray, int], float],
+) -> Dict[str, np.ndarray]:
+    """Running cost after every cycle and Gamma(t) = C - C^(m(t)-1)."""
+    arr = np.asarray(per_step_tn, dtype=np.float64)
+    n_step = arr.shape[0]
+    spc = int(steps_per_cycle)
+    if spc <= 0 or n_step % spc != 0:
+        raise ValueError(f"N_step={n_step} is not a whole number of cycles of {spc} epochs")
+    n_cycles = n_step // spc
+    csum = np.cumsum(arr, axis=0)                       # [T, N]
+    running = np.zeros(n_cycles + 1, dtype=np.float64)  # C^(0) = 0
+    for m in range(1, n_cycles + 1):
+        n_m = m * spc
+        running[m] = prefix_cost(csum[n_m - 1], n_m)
+    episode_cost = running[n_cycles]
+    r_m = np.diff(running)                              # [M]
+    cycle_of_step = np.arange(n_step) // spc            # m(t) - 1
+    gamma_t = episode_cost - running[cycle_of_step]     # [T]
+    return {
+        "running_cost": running,
+        "r_m": r_m,
+        "gamma_t": gamma_t.astype(np.float32),
+        "episode_cost": float(episode_cost),
+    }
 
 
-def theil_t_episode(values_per_step: np.ndarray, eps: float = 1e-6) -> float:
-    """Theil on per-agent episode means."""
-    arr = np.asarray(values_per_step, dtype=np.float32)
-    if arr.ndim == 1:
-        return theil_t_index(arr, eps)
-    return theil_t_index(arr.mean(axis=0), eps)
+def sacrifice_theil_credit(
+    rewards_nc_tn: np.ndarray,
+    rewards_tn: np.ndarray,
+    steps_per_cycle: int,
+    eps: float,
+) -> Dict[str, np.ndarray]:
+    """Fair-TSC cost T_inter, per-agent gaps, and temporal credit Gamma(t)."""
+    nc = np.asarray(rewards_nc_tn, dtype=np.float64)
+    mr = np.asarray(rewards_tn, dtype=np.float64)
+    if nc.shape != mr.shape:
+        raise ValueError(f"NC record shape {nc.shape} != rollout shape {mr.shape}")
+    delta_tn = nc - mr                                  # delta_i(t)
 
+    def cost(prefix_sum: np.ndarray, n_m: int) -> float:
+        return theil_t_index(np.maximum(prefix_sum, 0.0) / float(n_m), eps=eps)
 
-def compute_sacrifice_gaps(
-    buffer,
-    ue_critic,
-    marl_critic,
-    device,
-):
-    """Compute delta_i(t) = [V^UE(s,i) - V^MARL(s,i)]_+ for a rollout."""
-    import torch
-
-    del device  # tensors already live on the right device after compute_gae()
-    assert buffer.flat is not None, "call buffer.compute_gae() before sacrifice gaps"
-    global_obs = buffer.flat["global_obs"]
-    agent_idx = buffer.flat["agent_idx"]
-    with torch.no_grad():
-        v_ue = ue_critic(global_obs, agent_idx)
-        v_marl = marl_critic(global_obs, agent_idx)
-    return (v_ue - v_marl).clamp(min=0.0)
-
-
-def reshape_deltas_to_step_agent(
-    delta_flat,
-    agent_idx_flat,
-    num_agents: int,
-) -> np.ndarray:
-    """Reshape flat rollout deltas into [T, N] by agent index."""
-    batch = int(delta_flat.shape[0])
-    if batch % num_agents != 0:
-        raise ValueError(f"buffer size {batch} not divisible by num_agents {num_agents}")
-    steps = batch // num_agents
-    delta_np = delta_flat.detach().cpu().numpy()
-    agent_np = agent_idx_flat.detach().cpu().numpy()
-
-    out = np.zeros((steps, num_agents), dtype=np.float32)
-    for idx in range(num_agents):
-        vals = delta_np[agent_np == idx]
-        if len(vals) < steps:
-            vals = np.pad(vals, (0, steps - len(vals)), mode="constant")
-        out[:, idx] = vals[:steps]
+    out = _prefix_credit(delta_tn, steps_per_cycle, cost)
+    gaps = sacrifice_gaps(nc, mr)
+    t_inter = theil_t_index(gaps, eps=eps)
+    # T^(M) must equal T_inter (change list 1.14)
+    assert np.isclose(out["episode_cost"], t_inter, rtol=1e-9, atol=1e-12), (
+        f"running Theil T^(M)={out['episode_cost']} != T_inter={t_inter}"
+    )
+    out.update({"cost": t_inter, "gaps": gaps, "delta_tn": delta_tn.astype(np.float32)})
     return out
 
 
-def compute_inter_fairness(
-    delta_agent_mean: np.ndarray,
-    eps: float = 1e-6,
-) -> Tuple[float, np.ndarray]:
-    """Return network inter-Theil and per-agent contribution terms."""
-    contrib = theil_t_contributions(delta_agent_mean, eps=eps)
-    return float(contrib.mean()) if contrib.size else 0.0, contrib
+def minimax_credit(queue_tn: np.ndarray, steps_per_cycle: int) -> Dict[str, np.ndarray]:
+    """Minimax cost max_i mean_t queue_i(t) and its prefix (temporal) credit."""
+    q = np.asarray(queue_tn, dtype=np.float64)
+
+    def cost(prefix_sum: np.ndarray, n_m: int) -> float:
+        return float(np.max(prefix_sum / float(n_m)))
+
+    out = _prefix_credit(q, steps_per_cycle, cost)
+    out["cost"] = float(np.max(q.mean(axis=0)))
+    assert np.isclose(out["episode_cost"], out["cost"], rtol=1e-9, atol=1e-12)
+    out["mean_queue"] = q.mean(axis=0)
+    return out
 
 
-def phase_service_theil_from_intervals(
-    intervals_by_agent: Mapping[str, Mapping[int, Iterable[float]]],
-    agent_ids: Optional[List[str]] = None,
-    eps: float = 1e-6,
-) -> Tuple[Dict[str, float], float, float]:
-    """Compute intra-intersection Theil from phase service intervals.
-
-    Args:
-        intervals_by_agent: {agent: {phase_idx: [ell_1, ell_2, ...]}}.
-            The caller should already include the full-horizon fallback
-            for phases activated fewer than twice.
-
-    Returns:
-        per_agent: {agent: T_i^intra}
-        mean_intra: mean_i T_i^intra
-        max_interval: largest interval observed across all agents/phases
-    """
-    if agent_ids is None:
-        agent_ids = list(intervals_by_agent.keys())
-
-    per_agent: Dict[str, float] = {}
-    max_interval = 0.0
-    for agent in agent_ids:
-        values: List[float] = []
-        for phase_intervals in intervals_by_agent.get(agent, {}).values():
-            for interval in phase_intervals:
-                val = float(interval)
-                values.append(val)
-                max_interval = max(max_interval, val)
-        per_agent[agent] = theil_t_index(np.asarray(values, dtype=np.float32), eps=eps) if values else 0.0
-
-    mean_intra = float(np.mean(list(per_agent.values()))) if per_agent else 0.0
-    return per_agent, mean_intra, float(max_interval)
+def credit_per_step(fair: Mapping, mode: str, n_step: int) -> np.ndarray:
+    """Per-step fairness charge: Gamma(t) (temporal) or C_fair (none)."""
+    if mode == "temporal":
+        return np.asarray(fair["gamma_t"], dtype=np.float32)
+    if mode == "none":
+        return np.full(n_step, float(fair["cost"]), dtype=np.float32)
+    raise ValueError(f"unknown credit mode {mode}")
 
 
-def build_per_agent_fair_cost(
-    agent_ids: List[str],
-    inter_contrib: np.ndarray,
-    intra_by_agent: Mapping[str, float],
-    *,
-    alpha: float,
-    t_inter_0: float,
-    t_intra_0: float,
-    num_agents: int,
-    eps: float = 1e-6,
-) -> Tuple[Dict[str, float], float]:
-    """Build c_i^fair and the network-level C_fair.
+# ── Advantage shaping (change list 1.16) ─────────────────────────────
 
-    c_i^fair = alpha * T_i^inter / T_inter_0
-             + (1-alpha) * (T_i^intra / N) / T_intra_0
-
-    C_fair = alpha * T_inter / T_inter_0
-           + (1-alpha) * T_intra / T_intra_0
-    """
-    inter_ref = max(float(t_inter_0), eps)
-    intra_ref = max(float(t_intra_0), eps)
-    alpha = float(np.clip(alpha, 0.0, 1.0))
-
-    costs: Dict[str, float] = {}
-    n = max(num_agents, 1)
-    for idx, agent in enumerate(agent_ids):
-        inter_i = float(inter_contrib[idx]) / n if idx < len(inter_contrib) else 0.0
-        intra_i = float(intra_by_agent.get(agent, 0.0))
-        costs[agent] = (
-            alpha * inter_i / inter_ref
-            + (1.0 - alpha) * (intra_i / n) / intra_ref
-        )
-    t_inter = float(np.mean(inter_contrib)) if len(inter_contrib) else 0.0
-    t_intra = float(np.mean([float(intra_by_agent.get(a, 0.0)) for a in agent_ids])) if agent_ids else 0.0
-    c_fair = alpha * t_inter / inter_ref + (1.0 - alpha) * t_intra / intra_ref
-    return costs, c_fair
+def normalize_advantages(buffer, eps: float = 1e-8) -> Dict[str, float]:
+    """Normalise the efficiency advantage over the whole episode batch."""
+    adv = buffer.flat["advantage"]
+    mean = float(adv.mean().item())
+    std = float(adv.std().item())
+    buffer.flat["advantage"] = (adv - mean) / (std + eps)
+    return {"adv_mean_raw": mean, "adv_std_raw": std}
 
 
-def apply_fair_advantage(
-    buffer,
-    per_agent_cost: Mapping[str, float],
-    agent_idx_to_id: Mapping[int, str],
-    lambda_fair: float,
-):
-    """In-place PPO advantage shaping: A_i^fair = A_i - lambda_k c_i^fair."""
+def apply_fair_credit(buffer, credit_t: np.ndarray, lambda_fair: float) -> None:
+    """A_i^fair(t) = A_norm_i(t) - lambda_k * credit(t), same for all agents."""
     import torch
 
-    assert buffer.flat is not None
-    device = buffer.flat["advantage"].device
-    agent_idx = buffer.flat["agent_idx"].detach().cpu().numpy()
-    costs = np.asarray(
-        [float(per_agent_cost.get(agent_idx_to_id[int(idx)], 0.0)) for idx in agent_idx],
-        dtype=np.float32,
-    )
-    cost_t = torch.from_numpy(costs).to(device)
-    buffer.flat["advantage"] = buffer.flat["advantage"] - float(lambda_fair) * cost_t
+    adv = buffer.flat["advantage"]
+    step_idx = buffer.flat["step_idx"]
+    credit = torch.as_tensor(np.asarray(credit_t, dtype=np.float32), device=adv.device)
+    buffer.flat["advantage"] = adv - float(lambda_fair) * credit[step_idx]
 
+
+# ── PID-Lagrangian fairness weight (paper Eq. pid_lambda) ────────────
 
 @dataclass
 class PIDFairnessController:
-    """PID-style controller for one adaptive fairness weight."""
+    """lambda_k = clip(K_P xi_k + K_I I_k + K_D (xi_k - xi_{k-1}), 0, lambda_max)."""
 
     target: float
     kp: float
@@ -216,11 +182,11 @@ class PIDFairnessController:
     def update(self, cost: float) -> Dict[str, float]:
         raw_cost = float(cost)
         if self.cost_ema is None:
-            self.cost_ema = raw_cost
+            self.cost_ema = raw_cost                      # bar C_1 = C_1
         else:
             self.cost_ema = self.ema_beta * self.cost_ema + (1.0 - self.ema_beta) * raw_cost
 
-        error = float(self.cost_ema - self.target)
+        error = float(self.cost_ema - self.target)        # xi_k
         self.integral = float(np.clip(self.integral + error, -self.integral_max, self.integral_max))
         derivative = error - self.prev_error
         self.prev_error = error

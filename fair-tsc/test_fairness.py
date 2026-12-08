@@ -1,76 +1,90 @@
-"""Compatibility smoke tests for the new fairness module."""
+"""Unit tests for the Monte-Carlo sacrifice gaps and the temporal credit.
+
+    python test_fairness.py
+"""
 
 import numpy as np
+import torch
 
-import config as C
 from fairness import (
     PIDFairnessController,
-    build_per_agent_fair_cost,
-    compute_inter_fairness,
-    phase_service_theil_from_intervals,
+    apply_fair_credit,
+    credit_per_step,
+    minimax_credit,
+    normalize_advantages,
+    sacrifice_gaps,
+    sacrifice_theil_credit,
     theil_t_index,
 )
+from rollout_buffer import RolloutBuffer
 
 
-def test_theil_unit():
-    equal = np.array([1.0, 1.0, 1.0, 1.0])
-    unequal = np.array([0.0, 0.0, 0.0, 4.0])
-    assert theil_t_index(equal) < 1e-3
-    assert theil_t_index(unequal) > theil_t_index(equal)
+def test_theil():
+    assert abs(theil_t_index(np.ones(16) * 3.0)) < 1e-12
+    x = np.zeros(16)
+    x[0] = 5.0
+    assert theil_t_index(x, eps=1e-6) > 2.0
 
 
-def test_pid_unit():
-    pid = PIDFairnessController(
-        target=1.0,
-        kp=0.5,
-        ki=0.1,
-        kd=0.0,
-        lambda_max=5.0,
-        integral_max=10.0,
-        ema_beta=0.0,
-    )
-    stats = pid.update(1.5)
-    assert stats["lambda_fair"] > 0.0
-    stats = pid.update(0.5)
-    assert stats["lambda_fair"] >= 0.0
+def test_gaps_and_running_theil():
+    rng = np.random.default_rng(0)
+    T, N, spc = 360, 16, 9
+    nc = -rng.uniform(0, 40, size=(T, N))
+    mr = nc - rng.normal(0.5, 3.0, size=(T, N))
+    gaps = sacrifice_gaps(nc, mr)
+    np.testing.assert_allclose(gaps, np.maximum(nc.sum(0) - mr.sum(0), 0) / T)
+    out = sacrifice_theil_credit(nc, mr, spc, eps=1e-6)
+    assert np.isclose(out["cost"], theil_t_index(gaps, eps=1e-6))
+    # T^(0)=0, sum of r_m equals T_inter, Gamma(t) = T_inter - T^(m(t)-1)
+    assert out["running_cost"][0] == 0.0
+    assert np.isclose(out["r_m"].sum(), out["cost"])
+    g = out["gamma_t"]
+    assert g.shape == (T,)
+    assert np.isclose(g[0], out["cost"])               # first cycle carries the whole cost
+    assert np.isclose(g[-1], out["r_m"][-1])           # last cycle carries only r_M
+    assert np.all(g[:spc] == g[0]) and g[spc] != g[0]  # constant within a cycle
+    # r_m may be negative (not clipped)
+    assert np.isclose(np.cumsum(out["r_m"][::-1])[::-1][3], g[3 * spc])
 
 
-def test_dual_level_cost_unit():
-    agent_ids = ["a", "b", "c", "d"]
-    delta_mean = np.array([1.0, 1.0, 1.0, 4.0], dtype=np.float32)
-    t_inter, inter_contrib = compute_inter_fairness(delta_mean, eps=C.THEIL_EPS)
-    intervals = {
-        "a": {0: [20, 25], 1: [22, 24]},
-        "b": {0: [20, 20], 1: [20, 20]},
-        "c": {0: [30, 10], 1: [25, 15]},
-        "d": {0: [60], 1: [60]},
-    }
-    intra_by_agent, t_intra, max_interval = phase_service_theil_from_intervals(intervals, agent_ids)
-    costs, c_fair = build_per_agent_fair_cost(
-        agent_ids,
-        inter_contrib,
-        intra_by_agent,
-        alpha=0.5,
-        t_inter_0=1.0,
-        t_intra_0=1.0,
-        num_agents=len(agent_ids),
-    )
-    assert t_inter >= 0.0
-    assert t_intra >= 0.0
-    assert max_interval == 60.0
-    assert set(costs) == set(agent_ids)
-    assert c_fair >= 0.0
-    assert abs(sum(costs.values()) - c_fair) < 1e-5, (
-        f"per-agent costs sum {sum(costs.values()):.6f} != C_fair {c_fair:.6f}"
-    )
+def test_credit_none_and_minimax():
+    rng = np.random.default_rng(1)
+    q = rng.uniform(0, 20, size=(180, 16))
+    out = minimax_credit(q, 9)
+    assert np.isclose(out["cost"], q.mean(0).max())
+    c = credit_per_step(out, "none", 180)
+    assert np.allclose(c, out["cost"])
 
 
-def main():
-    test_theil_unit()
-    test_pid_unit()
-    test_dual_level_cost_unit()
-    print("fairness smoke tests passed")
+def test_advantage_shaping_order():
+    """Normalise first, then subtract lambda*Gamma; credit must survive."""
+    ids = [f"a{i}" for i in range(4)]
+    buf = RolloutBuffer(ids, 4)
+    T = 18
+    for t in range(T):
+        for a in ids:
+            buf.add(a, np.zeros(3), np.zeros(12), 0, 0.0, float(np.sin(t)), 0.0, t == T - 1)
+    buf.compute_gae({a: 0.0 for a in ids}, 0.99, 0.95, torch.device("cpu"))
+    normalize_advantages(buf)
+    a0 = buf.flat["advantage"].clone()
+    assert abs(float(a0.mean())) < 1e-5 and abs(float(a0.std()) - 1.0) < 1e-4
+    gamma = np.linspace(1.0, 0.0, T).astype(np.float32)
+    apply_fair_credit(buf, gamma, 2.0)
+    diff = (a0 - buf.flat["advantage"]).numpy()
+    np.testing.assert_allclose(diff, 2.0 * gamma[buf.flat["step_idx"].numpy()], rtol=1e-6)
+
+
+def test_pid():
+    pid = PIDFairnessController(target=0.05, kp=0.5, ki=0.02, kd=0.1, lambda_max=10, integral_max=20)
+    s = pid.update(0.15)
+    assert s["C_fair_ema"] == 0.15 and s["lambda_fair"] > 0
+    for _ in range(50):
+        pid.update(0.0)
+    assert pid.lambda_value == 0.0
 
 
 if __name__ == "__main__":
-    main()
+    for fn in [test_theil, test_gaps_and_running_theil, test_credit_none_and_minimax,
+               test_advantage_shaping_order, test_pid]:
+        fn()
+        print("ok", fn.__name__)

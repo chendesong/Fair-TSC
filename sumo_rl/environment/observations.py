@@ -36,7 +36,7 @@ class DefaultObservationFunction(ObservationFunction):
     def __call__(self) -> np.ndarray:
         """Return the default observation."""
         phase_id = [1 if self.ts.green_phase == i else 0 for i in range(self.ts.num_green_phases)]  # one-hot encoding
-        min_green = [0 if self.ts.time_since_last_phase_change < self.ts.min_green + self.ts.yellow_time else 1]
+        min_green = [1 if self.ts.min_green_satisfied() else 0]
         density = self.ts.get_lanes_density()
         queue = self.ts.get_lanes_queue()
         observation = np.array(phase_id + min_green + density + queue, dtype=np.float32)
@@ -54,7 +54,7 @@ class PedestrianObservationFunction(ObservationFunction):
     """Observation function that includes pedestrian features.
 
     Extends the default observation with per-crossing pedestrian data:
-        obs = [phase_one_hot, min_green,
+        obs = [phase_one_hot, min_green, kappa,
                lane_densities, lane_queues,           ← vehicle (same as default)
                ped_queue_c0..c3, ped_wait_c0..c3]     ← pedestrian (new)
 
@@ -69,11 +69,16 @@ class PedestrianObservationFunction(ObservationFunction):
         """Initialize pedestrian observation function."""
         super().__init__(ts)
 
+    def _cyclic(self) -> bool:
+        return self.ts.control_mode == "cyclic" and not self.ts.env.fixed_ts
+
     def __call__(self) -> np.ndarray:
         """Return observation with pedestrian features."""
         # ── Vehicle features (same as default) ──
         phase_id = [1 if self.ts.green_phase == i else 0 for i in range(self.ts.num_green_phases)]
-        min_green = [0 if self.ts.time_since_last_phase_change < self.ts.min_green + self.ts.yellow_time else 1]
+        min_green = [1 if self.ts.min_green_satisfied() else 0]
+        # kappa_i(t): elapsed cycle time / T_cyc (cyclic control only)
+        kappa = [self.ts.cycle_elapsed_fraction()] if self._cyclic() else []
         density = self.ts.get_lanes_density()
         queue = self.ts.get_lanes_queue()
 
@@ -86,7 +91,7 @@ class PedestrianObservationFunction(ObservationFunction):
         ped_waits_norm = [min(w / self.MAX_PED_WAIT, 1.0) for w in ped_waits]
 
         observation = np.array(
-            phase_id + min_green + density + queue + ped_queues_norm + ped_waits_norm,
+            phase_id + min_green + kappa + density + queue + ped_queues_norm + ped_waits_norm,
             dtype=np.float32,
         )
         return observation
@@ -94,7 +99,7 @@ class PedestrianObservationFunction(ObservationFunction):
     def observation_space(self) -> spaces.Box:
         """Return the observation space including pedestrian dimensions."""
         num_ped_features = self.ts.num_crossings * 2  # 4 queues + 4 waits = 8
-        total_dim = self.ts.num_green_phases + 1 + 2 * len(self.ts.lanes) + num_ped_features
+        total_dim = self.ts.num_green_phases + 1 + int(self._cyclic()) + 2 * len(self.ts.lanes) + num_ped_features
         return spaces.Box(
             low=np.zeros(total_dim, dtype=np.float32),
             high=np.ones(total_dim, dtype=np.float32),

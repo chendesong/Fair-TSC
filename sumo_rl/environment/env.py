@@ -162,6 +162,9 @@ class SumoEnvironment(gym.Env):
         self.label = str(SumoEnvironment.CONNECTION_LABEL)
         SumoEnvironment.CONNECTION_LABEL += 1
         self.sumo = None
+        # callables run after every simulation second (e.g. the pedestrian
+        # violation layer's yielding constraints); cleared on reset
+        self.step_callbacks = []
 
         if LIBSUMO:
             traci.start([sumolib.checkBinary("sumo"), "-n", self._net])  # Start only to retrieve traffic light information
@@ -268,6 +271,8 @@ class SumoEnvironment(gym.Env):
 
         if seed is not None:
             self.sumo_seed = seed & 0x7FFFFFFF  # Ensure 32 bit non-negative seed
+        self._ped_crossing_cache = None  # per-step pedestrian scan (TrafficSignal)
+        self.step_callbacks = []
         self._start_simulation()
 
         self._build_traffic_signals(self.sumo)
@@ -421,6 +426,8 @@ class SumoEnvironment(gym.Env):
         self.num_arrived_vehicles += self.sumo.simulation.getArrivedNumber()
         self.num_departed_vehicles += self.sumo.simulation.getDepartedNumber()
         self.num_teleported_vehicles += self.sumo.simulation.getEndingTeleportNumber()
+        for cb in self.step_callbacks:
+            cb()
 
     def _get_system_info(self):
         vehicles = self.sumo.vehicle.getIDList()
