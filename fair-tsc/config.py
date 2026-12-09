@@ -168,10 +168,10 @@ FAIR_C_TARGET = float(os.environ.get("FAIR_TSC_C_TARGET", "1.2"))
 # below pure MAPPO's value once known.
 MINIMAX_C_TARGET = float(os.environ.get("FAIR_TSC_MINIMAX_C_TARGET", "20.0"))
 PID_KP = float(os.environ.get("FAIR_TSC_PID_KP", "0.50"))
-PID_KI = float(os.environ.get("FAIR_TSC_PID_KI", "0.02"))
+PID_KI = float(os.environ.get("FAIR_TSC_PID_KI", "0.1"))
 PID_KD = float(os.environ.get("FAIR_TSC_PID_KD", "0.10"))
 PID_LAMBDA_MAX = float(os.environ.get("FAIR_TSC_PID_LAMBDA_MAX", "10.0"))
-PID_INTEGRAL_MAX = float(os.environ.get("FAIR_TSC_PID_INTEGRAL_MAX", "20.0"))
+PID_INTEGRAL_MAX = float(os.environ.get("FAIR_TSC_PID_INTEGRAL_MAX", "100.0"))   # K_I * I_max = lambda_max
 PID_EMA_BETA = float(os.environ.get("FAIR_TSC_PID_EMA_BETA", "0.9"))
 # eps_delta: sacrifice-gap stabiliser, persons per decision epoch
 THEIL_EPS = float(os.environ.get("FAIR_TSC_THEIL_EPS", "1e-6"))

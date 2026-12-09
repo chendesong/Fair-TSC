@@ -81,6 +81,16 @@ def test_pid():
     for _ in range(50):
         pid.update(0.0)
     assert pid.lambda_value == 0.0
+    assert pid.integral == 0.0                      # never winds below zero
+    # a long under-target phase must not delay the response once the cost exceeds the target
+    pid = PIDFairnessController(target=1.0, kp=0.5, ki=0.1, kd=0.1, lambda_max=10, integral_max=100, ema_beta=0.0)
+    for _ in range(300):
+        pid.update(0.5)
+    s = pid.update(1.15)
+    assert pid.integral > 0 and s["lambda_fair"] > 0
+    assert s["pid_derivative"] >= 0
+    s = pid.update(1.10)                             # cost falling: derivative term is zero
+    assert s["pid_derivative"] == 0.0
 
 
 if __name__ == "__main__":

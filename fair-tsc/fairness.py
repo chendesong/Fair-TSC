@@ -165,7 +165,13 @@ def apply_fair_credit(buffer, credit_t: np.ndarray, lambda_fair: float) -> None:
 
 @dataclass
 class PIDFairnessController:
-    """lambda_k = clip(K_P xi_k + K_I I_k + K_D (xi_k - xi_{k-1}), 0, lambda_max)."""
+    """PID-Lagrangian (Stooke et al. 2020, Alg. 2) on the EMA-smoothed cost:
+
+        xi_k = bar C_k - C_tar
+        I_k  = clip(I_{k-1} + xi_k, 0, I_max)          integral never negative (no wind-down)
+        D_k  = max(0, xi_k - xi_{k-1})                 one-sided: reacts to cost increases only
+        lambda_k = clip(K_P xi_k + K_I I_k + K_D D_k, 0, lambda_max)
+    """
 
     target: float
     kp: float
@@ -187,8 +193,8 @@ class PIDFairnessController:
             self.cost_ema = self.ema_beta * self.cost_ema + (1.0 - self.ema_beta) * raw_cost
 
         error = float(self.cost_ema - self.target)        # xi_k
-        self.integral = float(np.clip(self.integral + error, -self.integral_max, self.integral_max))
-        derivative = error - self.prev_error
+        self.integral = float(np.clip(self.integral + error, 0.0, self.integral_max))
+        derivative = max(0.0, error - self.prev_error)
         self.prev_error = error
 
         control = self.kp * error + self.ki * self.integral + self.kd * derivative
