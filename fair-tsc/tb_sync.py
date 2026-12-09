@@ -114,6 +114,15 @@ def sync_run(run_dir, logdir, state, writers, nc_ref, window):
     return n
 
 
+def budget_episodes(run_dir):
+    p = os.path.join(run_dir, "run_config.json")
+    try:
+        cfg = json.load(open(p, encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    return int(cfg.get("config", cfg).get("TOTAL_STEPS", 0)) // STEPS_PER_EP
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -122,6 +131,8 @@ def main():
     p.add_argument("--nc-eval", default=os.path.join(here, "..", "outputs", "nc_ref_ippo_s24_ep650", "eval",
                                                      "episode_rows.csv"))
     p.add_argument("--match", default="nyc_real", help="only runs whose directory name contains this")
+    p.add_argument("--min-episodes", type=int, default=3000,
+                   help="only runs whose budget (TOTAL_STEPS/360) is at least this; 0 = all")
     p.add_argument("--window", type=int, default=50, help="moving-average window (episodes)")
     p.add_argument("--loop", type=int, default=0, help="seconds between passes; 0 = run once")
     a = p.parse_args()
@@ -132,7 +143,8 @@ def main():
     writers = {}
     while True:
         runs = sorted(d for d in glob.glob(os.path.join(a.outputs, "*"))
-                      if a.match in os.path.basename(d) and os.path.exists(os.path.join(d, "train_log.csv")))
+                      if a.match in os.path.basename(d) and os.path.exists(os.path.join(d, "train_log.csv"))
+                      and budget_episodes(d) >= a.min_episodes)
         total = 0
         for d in runs:
             try:
