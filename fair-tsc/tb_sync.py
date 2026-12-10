@@ -56,6 +56,8 @@ def short_name(run_dir):
         ct = s.get("FAIR_C_TARGET")
         if ct is not None:
             parts.append(f"Ctar{float(ct):g}")
+    if s.get("TEAM_REWARD") or "_team_" in base:      # cooperative MAPPO (team reward), own seed per host
+        parts += ["team", f"s{s.get('SEED', '?')}"]
     m = re.search(r"_ep\d+_([a-z]+)_\d{8}", base)
     if m and m.group(1) != "pidfix":
         parts.append(m.group(1))                     # host tag for the repeated MAPPO runs
