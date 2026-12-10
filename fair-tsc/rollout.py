@@ -63,6 +63,7 @@ def run_episode(
     risk_cfg: Optional[RiskConfig] = None,
     abs_queue_sigma: Optional[float] = None,
     measure: str = "none",
+    team_reward: bool = False,
 ) -> EpisodeRecord:
     """Run one full episode of ``actor`` on ``omega``.
 
@@ -72,6 +73,9 @@ def run_episode(
     abs_queue_sigma : FairSignal-style shaping, training reward becomes
                R_i - sigma * (sum_l q_l^2 + sum_z (q^p_z)^2) over vehicle
                lanes l and crosswalks z (abs_queue fairness type only).
+    team_reward : cooperative MAPPO objective (paper Eq. obj): every agent is
+               trained on the network reward sum_i R_i(t); raw_rewards stay
+               per-intersection for the fairness module and logging.
     """
     obs = env.reset(omega=omega)
     injector = None
@@ -105,6 +109,8 @@ def run_episode(
         for key, val in snap.items():
             meas_rows.setdefault(key, []).append(val)
         train_r = raw - float(abs_queue_sigma) * snap["lane_q_sq"] if need_lane_sq else raw
+        if team_reward:
+            train_r = np.full_like(train_r, train_r.sum())
         raw_rows.append(raw)
         train_rows.append(train_r)
 
