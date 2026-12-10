@@ -73,9 +73,10 @@ def run_episode(
     abs_queue_sigma : FairSignal-style shaping, training reward becomes
                R_i - sigma * (sum_l q_l^2 + sum_z (q^p_z)^2) over vehicle
                lanes l and crosswalks z (abs_queue fairness type only).
-    team_reward : cooperative MAPPO objective (paper Eq. obj): every agent is
+    team_reward : MAPPO / Fair-TSC objective (paper Eq. obj): every agent is
                trained on the network reward sum_i R_i(t); raw_rewards stay
-               per-intersection for the fairness module and logging.
+               per-intersection for the fairness module and logging.  Only
+               the non-cooperative IPPO reference pi_NC passes False.
     """
     obs = env.reset(omega=omega)
     injector = None

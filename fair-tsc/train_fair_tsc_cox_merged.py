@@ -175,7 +175,7 @@ def train(kind: str = "marl") -> str:
     run_cfg = {
         "method": name,
         "kind": kind,
-        "team_reward": bool(kind != "ippo" and C.TEAM_REWARD),
+        "team_reward": kind != "ippo",
         "fairness_type": fair_type,
         "credit": C.CREDIT,
         "lambda_mode": C.LAMBDA_MODE,
@@ -233,7 +233,7 @@ def train(kind: str = "marl") -> str:
                 env, actor, omega, device,
                 critic=critic, critic_input=critic_input, buffer=buffer,
                 abs_queue_sigma=abs_sigma,
-                team_reward=(kind != "ippo" and C.TEAM_REWARD),
+                team_reward=(kind != "ippo"),
             )
             if rec.n_steps != n_step:
                 raise RuntimeError(f"episode had {rec.n_steps} steps, expected {n_step}")

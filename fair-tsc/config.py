@@ -74,10 +74,6 @@ if LAMBDA_MODE not in {"pid", "fixed"}:
 FIXED_LAMBDA = float(os.environ.get("FAIR_TSC_FIXED_LAMBDA", "1.0"))
 ABS_QUEUE_SIGMA = float(os.environ.get("FAIR_TSC_ABS_QUEUE_SIGMA", "0.05"))
 
-# MAPPO family trains every agent on the team reward sum_i R_i(t) (paper Eq. obj);
-# IPPO (pi_NC) always keeps its own R_i.  0 = old per-agent reward.
-TEAM_REWARD = os.environ.get("FAIR_TSC_TEAM_REWARD", "1").strip().lower() not in ("0", "false", "no")
-
 SEED = int(os.environ.get("FAIR_TSC_SEED", "24"))   # training-run seed (not omega)
 
 _TS = time.strftime("%Y%m%d_%H%M")
