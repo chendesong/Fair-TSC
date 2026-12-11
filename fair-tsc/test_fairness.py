@@ -98,3 +98,26 @@ if __name__ == "__main__":
                test_advantage_shaping_order, test_pid]:
         fn()
         print("ok", fn.__name__)
+
+
+def test_per_agent_credit():
+    """Per-agent charge: only above-mean sacrifice pays, indexed by agent."""
+    from fairness import per_agent_theil_credit, credit_per_step, theil_t_index
+    gaps = np.array([0.0, 1.0, 2.0, 5.0])
+    c = per_agent_theil_credit(gaps)
+    assert c[0] == 0.0 and c[1] == 0.0 and c[3] > c[2] > 0.0
+    x = gaps + 1e-6
+    r = x / x.mean()
+    assert np.isclose((r * np.log(r)).mean(), theil_t_index(gaps))
+    ids = [f"a{i}" for i in range(4)]
+    buf = RolloutBuffer(ids, 4)
+    T = 6
+    for t in range(T):
+        for a in ids:
+            buf.add(a, np.zeros(3), np.zeros(12), 0, 0.0, float(np.cos(t)), 0.0, t == T - 1)
+    buf.compute_gae({a: 0.0 for a in ids}, 0.99, 0.95, torch.device("cpu"))
+    a0 = buf.flat["advantage"].clone()
+    credit = credit_per_step({"agent_cost": c}, "per_agent", T)
+    apply_fair_credit(buf, credit, 3.0)
+    diff = (a0 - buf.flat["advantage"]).numpy()
+    np.testing.assert_allclose(diff, 3.0 * c[buf.flat["agent_idx"].numpy()], rtol=1e-6)

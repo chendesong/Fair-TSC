@@ -10,7 +10,7 @@ from the 40 real-demand train omegas.
     FAIR_TSC_FAIRNESS_TYPE=none             pure MAPPO
     FAIR_TSC_FAIRNESS_TYPE=abs_queue        absolute fairness (FAIR_TSC_ABS_QUEUE_SIGMA)
     FAIR_TSC_FAIRNESS_TYPE=minimax          worst intersection (FAIR_TSC_MINIMAX_C_TARGET)
-    FAIR_TSC_CREDIT=temporal|none           Gamma(t) or whole-episode cost per step
+    FAIR_TSC_CREDIT=temporal|none|per_agent Gamma(t), whole-episode cost per step, or per-intersection positive Theil term
     FAIR_TSC_LAMBDA=pid|fixed               PID-Lagrangian or FAIR_TSC_FIXED_LAMBDA
 
 IPPO (pi_NC) is trained by train_ippo_baseline.py, which calls train("ippo").
@@ -41,6 +41,7 @@ from fairness import (
     apply_fair_credit,
     credit_per_step,
     minimax_credit,
+    per_agent_theil_credit,
     normalize_advantages,
     sacrifice_theil_credit,
 )
@@ -67,6 +68,8 @@ def method_name(kind: str) -> str:
             base += f"_fixlam{C.FIXED_LAMBDA:g}"
         if C.CREDIT == "none":
             base += "_nocredit"
+        elif C.CREDIT == "per_agent":
+            base += "_agentcredit"
     return base
 
 
@@ -255,7 +258,8 @@ def train(kind: str = "marl") -> str:
             fair = None
             if fair_type == "sacrifice_theil":
                 # T_ref = 1 by default (raw T_inter); optional MAPPO-relative scale
-                fair = {"cost": theil["cost"] / C.T_REF, "gamma_t": theil["gamma_t"] / C.T_REF}
+                fair = {"cost": theil["cost"] / C.T_REF, "gamma_t": theil["gamma_t"] / C.T_REF,
+                        "agent_cost": per_agent_theil_credit(gaps, C.THEIL_EPS) / C.T_REF}
             elif fair_type == "minimax":
                 fair = minimax_credit(-rec.raw_rewards, C.STEPS_PER_CYCLE)
             pid_stats = {"lambda_fair": 0.0}

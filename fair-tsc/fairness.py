@@ -131,8 +131,24 @@ def minimax_credit(queue_tn: np.ndarray, steps_per_cycle: int) -> Dict[str, np.n
     return out
 
 
+def per_agent_theil_credit(gaps: np.ndarray, eps: float = 1e-6) -> np.ndarray:
+    """Positive part of each agent's Theil term; the unclipped terms average to T_inter."""
+    x = np.maximum(np.asarray(gaps, dtype=np.float64), 0.0) + eps
+    mean = float(x.mean()) if x.size else 0.0
+    if mean <= 0.0:
+        return np.zeros_like(x)
+    ratio = x / mean
+    return np.maximum(ratio * np.log(ratio), 0.0)
+
+
 def credit_per_step(fair: Mapping, mode: str, n_step: int) -> np.ndarray:
-    """Per-step fairness charge: Gamma(t) (temporal) or C_fair (none)."""
+    """Per-step fairness charge: Gamma(t) (temporal), C_fair (none), or a
+    [n_step, N] matrix of per-agent charges (per_agent)."""
+    if mode == "per_agent":
+        if "agent_cost" not in fair:
+            raise ValueError("per_agent credit needs fair['agent_cost'] (sacrifice_theil only)")
+        c = np.asarray(fair["agent_cost"], dtype=np.float32)
+        return np.tile(c, (n_step, 1))
     if mode == "temporal":
         return np.asarray(fair["gamma_t"], dtype=np.float32)
     if mode == "none":
@@ -152,13 +168,18 @@ def normalize_advantages(buffer, eps: float = 1e-8) -> Dict[str, float]:
 
 
 def apply_fair_credit(buffer, credit_t: np.ndarray, lambda_fair: float) -> None:
-    """A_i^fair(t) = A_norm_i(t) - lambda_k * credit(t), same for all agents."""
+    """A_i^fair(t) = A_norm_i(t) - lambda_k * credit(t); credit is [T] (same for
+    all agents) or [T, N] (per agent)."""
     import torch
 
     adv = buffer.flat["advantage"]
     step_idx = buffer.flat["step_idx"]
     credit = torch.as_tensor(np.asarray(credit_t, dtype=np.float32), device=adv.device)
-    buffer.flat["advantage"] = adv - float(lambda_fair) * credit[step_idx]
+    if credit.ndim == 2:
+        charge = credit[step_idx, buffer.flat["agent_idx"]]
+    else:
+        charge = credit[step_idx]
+    buffer.flat["advantage"] = adv - float(lambda_fair) * charge
 
 
 # ── PID-Lagrangian fairness weight (paper Eq. pid_lambda) ────────────

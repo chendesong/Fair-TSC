@@ -56,11 +56,13 @@ SCENARIO_TAG = "4x4_nyc_real"
 FAIRNESS_TYPE = os.environ.get("FAIR_TSC_FAIRNESS_TYPE", "sacrifice_theil").lower()
 if FAIRNESS_TYPE not in {"none", "sacrifice_theil", "abs_queue", "minimax"}:
     raise ValueError("FAIR_TSC_FAIRNESS_TYPE must be one of: none, sacrifice_theil, abs_queue, minimax")
-# CREDIT: temporal = Gamma(t) (paper Eq. fair_step); none = charge the whole
-# episode cost to every step (A - lambda * C_fair).
+# CREDIT: temporal = Gamma(t) (paper Eq. fair_step), same for every agent;
+# none = charge the whole episode cost to every step (A - lambda * C_fair);
+# per_agent = each intersection's positive Theil term [(x_i/mu) ln(x_i/mu)]_+,
+# charged to all of its steps (only intersections above the mean sacrifice pay).
 CREDIT = os.environ.get("FAIR_TSC_CREDIT", "temporal").lower()
-if CREDIT not in {"temporal", "none"}:
-    raise ValueError("FAIR_TSC_CREDIT must be one of: temporal, none")
+if CREDIT not in {"temporal", "none", "per_agent"}:
+    raise ValueError("FAIR_TSC_CREDIT must be one of: temporal, none, per_agent")
 # LAMBDA: pid = PID-Lagrangian (paper Eq. pid_lambda); fixed = FIXED_LAMBDA.
 LAMBDA_MODE = os.environ.get("FAIR_TSC_LAMBDA", "pid").lower()
 if LAMBDA_MODE not in {"pid", "fixed"}:
