@@ -58,6 +58,8 @@ def short_name(run_dir):
             parts.append(f"Ctar{float(ct):g}")
     if cfg.get("team_reward") and method == "mappo":      # cooperative MAPPO (team reward), own seed per host
         parts += ["team", f"s{s.get('SEED', '?')}"]
+    elif method == "mappo" and s.get("SEED", 24) != 24:
+        parts.append(f"s{s['SEED']}")
     m = re.search(r"_ep\d+_([a-z]+)_\d{8}", base)
     if m and m.group(1) != "pidfix":
         parts.append(m.group(1))                     # host tag for the repeated MAPPO runs
