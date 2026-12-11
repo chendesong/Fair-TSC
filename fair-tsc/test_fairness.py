@@ -103,7 +103,7 @@ if __name__ == "__main__":
 def test_per_agent_credit():
     """Per-agent charge: only above-mean sacrifice pays, indexed by agent."""
     from fairness import per_agent_theil_credit, credit_per_step, theil_t_index
-    gaps = np.array([0.0, 1.0, 2.0, 5.0])
+    gaps = np.array([0.0, 1.0, 3.0, 6.0])
     c = per_agent_theil_credit(gaps)
     assert c[0] == 0.0 and c[1] == 0.0 and c[3] > c[2] > 0.0
     x = gaps + 1e-6
