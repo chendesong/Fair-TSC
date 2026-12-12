@@ -54,6 +54,11 @@ def short_name(run_dir):
         ct = s.get("FAIR_C_TARGET")
         if ct is not None:
             parts.append(f"Ctar{float(ct):g}")
+        kp, lmax = s.get("PID_KP"), s.get("PID_LAMBDA_MAX")
+        if kp is not None and float(kp) != 5.0:          # main setting K_P 5, lambda_max 10
+            parts.append(f"KP{float(kp):g}")
+        if lmax is not None and float(lmax) != 10.0:
+            parts.append(f"Lmax{float(lmax):g}")
     seed = s.get("SEED")
     if seed is None:
         m = re.search(r"_s(\d+)_", base)
