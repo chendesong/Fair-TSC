@@ -131,6 +131,67 @@ def minimax_credit(queue_tn: np.ndarray, steps_per_cycle: int) -> Dict[str, np.n
     return out
 
 
+# ── Intra-intersection fairness (12-12: phases share one cycle) ──────
+
+def phase_mean_waits(wait_sum_np: np.ndarray, wait_cnt_np: np.ndarray) -> np.ndarray:
+    """Per-person mean wait of each phase from summed waits and counts
+    ([..., P]); NaN where the phase had nobody waiting."""
+    s = np.asarray(wait_sum_np, dtype=np.float64)
+    c = np.asarray(wait_cnt_np, dtype=np.float64)
+    out = np.full(s.shape, np.nan)
+    np.divide(s, c, out=out, where=c > 0)
+    return out
+
+
+def phase_theil(mean_waits_p: np.ndarray, eps: float = 1e-6) -> float:
+    """Theil-T over the phases that had someone waiting (0 if fewer than 2)."""
+    w = np.asarray(mean_waits_p, dtype=np.float64)
+    w = w[np.isfinite(w)]
+    return theil_t_index(w, eps=eps) if w.size >= 2 else 0.0
+
+
+def intra_theil_credit(
+    wait_sum_tnp: np.ndarray,
+    wait_cnt_tnp: np.ndarray,
+    steps_per_cycle: int,
+    eps: float,
+) -> Dict[str, np.ndarray]:
+    """Intra-intersection cost and per-agent temporal credit.
+
+    For intersection i and phase p, W_ip = (sum_t waits) / (sum_t queued
+    persons): the mean current wait of a queued person, averaged over the
+    episode.  T_intra_i = Theil over phases of W_ip; cost = mean_i T_intra_i.
+    Each intersection is charged only its own term, in time like Gamma(t):
+    Gamma_i(t) = T_intra_i - T_intra_i^(m(t)-1), from the prefix over cycles.
+    """
+    ws = np.asarray(wait_sum_tnp, dtype=np.float64)
+    wc = np.asarray(wait_cnt_tnp, dtype=np.float64)
+    if ws.shape != wc.shape or ws.ndim != 3:
+        raise ValueError(f"phase wait arrays must be [T, N, P], got {ws.shape} and {wc.shape}")
+    n_step, n_agent, _ = ws.shape
+    spc = int(steps_per_cycle)
+    if spc <= 0 or n_step % spc != 0:
+        raise ValueError(f"N_step={n_step} is not a whole number of cycles of {spc} epochs")
+    n_cycles = n_step // spc
+    cs, cc = np.cumsum(ws, axis=0), np.cumsum(wc, axis=0)
+    running = np.zeros((n_cycles + 1, n_agent), dtype=np.float64)   # T_i^(0) = 0
+    for m in range(1, n_cycles + 1):
+        mw = phase_mean_waits(cs[m * spc - 1], cc[m * spc - 1])     # [N, P]
+        running[m] = [phase_theil(mw[i], eps) for i in range(n_agent)]
+    per_agent = running[n_cycles]
+    mean_waits = phase_mean_waits(ws.sum(axis=0), wc.sum(axis=0))
+    direct = np.asarray([phase_theil(mean_waits[i], eps) for i in range(n_agent)])
+    assert np.allclose(per_agent, direct, rtol=1e-9, atol=1e-12), "running T_intra^(M) != T_intra"
+    cycle_of_step = np.arange(n_step) // spc
+    gamma_tn = per_agent[None, :] - running[cycle_of_step]          # [T, N]
+    return {
+        "cost": float(per_agent.mean()),
+        "per_agent": per_agent,
+        "mean_waits": mean_waits,                                    # [N, P]
+        "gamma_tn": gamma_tn.astype(np.float32),
+    }
+
+
 def per_agent_theil_credit(gaps: np.ndarray, eps: float = 1e-6) -> np.ndarray:
     """Positive part of each agent's Theil term; the unclipped terms average to T_inter."""
     x = np.maximum(np.asarray(gaps, dtype=np.float64), 0.0) + eps
@@ -139,6 +200,15 @@ def per_agent_theil_credit(gaps: np.ndarray, eps: float = 1e-6) -> np.ndarray:
         return np.zeros_like(x)
     ratio = x / mean
     return np.maximum(ratio * np.log(ratio), 0.0)
+
+
+def intra_credit_per_step(intra: Mapping, mode: str, n_step: int) -> np.ndarray:
+    """[n_step, N] intra charge: Gamma_i(t) (temporal) or T_intra_i on every step (none)."""
+    if mode == "temporal":
+        return np.asarray(intra["gamma_tn"], dtype=np.float32)
+    if mode == "none":
+        return np.tile(np.asarray(intra["per_agent"], dtype=np.float32), (n_step, 1))
+    raise ValueError(f"intra credit supports temporal or none, not {mode}")
 
 
 def credit_per_step(fair: Mapping, mode: str, n_step: int) -> np.ndarray:

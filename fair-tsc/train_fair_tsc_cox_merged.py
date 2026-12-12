@@ -12,6 +12,8 @@ from the 40 real-demand train omegas.
     FAIR_TSC_FAIRNESS_TYPE=minimax          worst intersection (FAIR_TSC_MINIMAX_C_TARGET)
     FAIR_TSC_CREDIT=temporal|none|per_agent Gamma(t), whole-episode cost per step, or per-intersection positive Theil term
     FAIR_TSC_LAMBDA=pid|fixed               PID-Lagrangian or FAIR_TSC_FIXED_LAMBDA
+    FAIR_TSC_INTRA=1                        add the intra-intersection constraint (phase-wait Theil
+                                            <= FAIR_TSC_INTRA_C_TARGET, own PID, per-intersection credit)
 
 IPPO (pi_NC) is trained by train_ippo_baseline.py, which calls train("ippo").
 
@@ -40,6 +42,8 @@ from fairness import (
     PIDFairnessController,
     apply_fair_credit,
     credit_per_step,
+    intra_credit_per_step,
+    intra_theil_credit,
     minimax_credit,
     per_agent_theil_credit,
     normalize_advantages,
@@ -70,6 +74,8 @@ def method_name(kind: str) -> str:
             base += "_nocredit"
         elif C.CREDIT == "per_agent":
             base += "_agentcredit"
+    if C.INTRA_FAIR:
+        base = "intra" if C.FAIRNESS_TYPE == "none" else base + "_intra"
     return base
 
 
@@ -80,9 +86,11 @@ def check_settings(kind: str) -> None:
         raise ValueError("Fair-TSC needs FAIR_TSC_NC_DIR (NC records from record_nc_reference.py)")
     if C.FAIRNESS_TYPE == "sacrifice_theil" and not C.T_REF > 0:
         raise ValueError("FAIR_TSC_T_REF must be > 0 (1 = raw T_inter)")
+    if C.INTRA_FAIR and C.CREDIT not in {"temporal", "none"}:
+        raise ValueError("FAIR_TSC_INTRA needs FAIR_TSC_CREDIT temporal or none")
 
 
-def save_checkpoint(path, kind, actor, critic, env, episode, global_step, pid=None, extra=None):
+def save_checkpoint(path, kind, actor, critic, env, episode, global_step, pid=None, extra=None, pid_intra=None):
     torch.save(
         {
             "method": method_name(kind),
@@ -100,6 +108,7 @@ def save_checkpoint(path, kind, actor, critic, env, episode, global_step, pid=No
             "actor_hidden": C.ACTOR_HIDDEN,
             "critic_hidden": C.CRITIC_HIDDEN,
             "pid": None if pid is None else pid.state_dict(),
+            "pid_intra": None if pid_intra is None else pid_intra.state_dict(),
             "config": C.snapshot(),
             **(extra or {}),
         },
@@ -173,18 +182,33 @@ def train(kind: str = "marl") -> str:
             ema_beta=C.PID_EMA_BETA,
         )
     abs_sigma = C.ABS_QUEUE_SIGMA if fair_type == "abs_queue" else None
+    measure_intra = kind != "ippo"          # T_intra is logged for every MAPPO-family run
+    use_intra = measure_intra and C.INTRA_FAIR
+    pid_intra = None
+    if use_intra and C.LAMBDA_MODE == "pid":
+        pid_intra = PIDFairnessController(
+            target=C.INTRA_C_TARGET,
+            kp=C.PID_KP,
+            ki=C.PID_KI,
+            kd=C.PID_KD,
+            lambda_max=C.INTRA_LAMBDA_MAX,
+            integral_max=C.INTRA_INTEGRAL_MAX,
+            ema_beta=C.PID_EMA_BETA,
+        )
 
     t_start = time.time()
     run_cfg = {
         "method": name,
         "kind": kind,
         "fairness_type": fair_type,
+        "intra_fair": bool(use_intra),
         "credit": C.CREDIT,
         "lambda_mode": C.LAMBDA_MODE,
         "train_seed": C.SEED,
         "out_dir": out_dir,
         "ckpt_dir": ckpt_dir,
         "num_train_omegas": len(sampler.pool),
+        "train_flow": C.TRAIN_FLOW,
         "T_ref": C.T_REF if fair_type == "sacrifice_theil" else None,
         "agent_ids": env.agent_ids,
         "local_obs_dim": env.local_obs_dim,
@@ -204,6 +228,8 @@ def train(kind: str = "marl") -> str:
         "return_mean", "return_min", "return_max", "train_reward_mean",
         "T_inter", "gap_mean", "gap_max", "fair_cost", "gamma_mean", "gamma_min", "gamma_max",
         "lambda_fair", "C_fair_ema", "pid_error", "pid_integral", "pid_derivative",
+        "T_intra", "intra_max", "lambda_intra", "C_intra_ema",
+        "wait_ns", "wait_ew", "wait_ped",
         "risk_events", "risk_vehicle_slowdowns", "teleported_total", "departed_total", "arrived_total",
         "forced_advances", "ignored_requests",
         "reward_norm_std", "adv_mean_raw", "adv_std_raw",
@@ -234,7 +260,7 @@ def train(kind: str = "marl") -> str:
             rec = run_episode(
                 env, actor, omega, device,
                 critic=critic, critic_input=critic_input, buffer=buffer,
-                abs_queue_sigma=abs_sigma,
+                abs_queue_sigma=abs_sigma, phase_wait=measure_intra,
             )
             if rec.n_steps != n_step:
                 raise RuntimeError(f"episode had {rec.n_steps} steps, expected {n_step}")
@@ -275,6 +301,25 @@ def train(kind: str = "marl") -> str:
                 row_fair.update({"fair_cost": fair["cost"], "gamma_mean": float(credit.mean()),
                                  "gamma_min": float(credit.min()), "gamma_max": float(credit.max())})
 
+            # ── intra-intersection cost and per-intersection credit ──
+            row_intra = {"T_intra": np.nan, "intra_max": np.nan, "lambda_intra": np.nan, "C_intra_ema": np.nan,
+                         "wait_ns": np.nan, "wait_ew": np.nan, "wait_ped": np.nan}
+            if measure_intra:
+                intra = intra_theil_credit(rec.measures["phase_wait_sum"], rec.measures["phase_wait_cnt"],
+                                           C.STEPS_PER_CYCLE, C.THEIL_EPS)
+                mw = np.nanmean(intra["mean_waits"], axis=0)
+                row_intra.update({"T_intra": intra["cost"], "intra_max": float(intra["per_agent"].max()),
+                                  "wait_ns": float(mw[0]), "wait_ew": float(mw[1]), "wait_ped": float(mw[2])})
+                if use_intra:
+                    if pid_intra is not None:
+                        st = pid_intra.update(intra["cost"])
+                        lam_i = pid_intra.lambda_value
+                        row_intra["C_intra_ema"] = st["C_fair_ema"]
+                    else:
+                        lam_i = float(C.FIXED_LAMBDA)
+                    row_intra["lambda_intra"] = lam_i
+                    apply_fair_credit(buffer, intra_credit_per_step(intra, C.CREDIT, rec.n_steps), lam_i)
+
             ppo_stats = _ppo(actor, critic, opt_a, opt_c, buffer)
 
             G = rec.raw_rewards.sum(axis=0)
@@ -286,6 +331,7 @@ def train(kind: str = "marl") -> str:
                 "return_mean": float(G.mean()), "return_min": float(G.min()), "return_max": float(G.max()),
                 "train_reward_mean": float(rec.train_rewards.sum(axis=0).mean()),
                 **row_fair,
+                **row_intra,
                 **{k: pid_stats.get(k, np.nan) for k in ("lambda_fair", "C_fair_ema", "pid_error",
                                                           "pid_integral", "pid_derivative")},
                 "risk_events": rec.risk_summary.get("risk_events", 0),
@@ -308,14 +354,15 @@ def train(kind: str = "marl") -> str:
             print(
                 f"[{name}] ep={episode:4d} step={global_step:7d}/{C.TOTAL_STEPS} omega={omega.omega_id:3d}"
                 f"({omega.block}) G={G.mean():+.0f} Tinter={row_fair['T_inter']:.4f} "
-                f"lam={pid_stats.get('lambda_fair', 0.0):.3f} viol={row['risk_events']} "
+                f"lam={pid_stats.get('lambda_fair', 0.0):.3f} Tintra={row_intra['T_intra']:.4f} "
+                f"lamI={row_intra['lambda_intra']:.3f} viol={row['risk_events']} "
                 f"tel={row['teleported_total']:.0f} H={ppo_stats['entropy']:.3f} t={elapsed:.0f}s",
                 flush=True,
             )
 
             if episode % C.SAVE_CKPT_EVERY_N == 0:
                 save_checkpoint(os.path.join(ckpt_dir, f"ep_{episode:04d}.pt"), kind, actor, critic, env,
-                                episode, global_step, pid)
+                                episode, global_step, pid, pid_intra=pid_intra)
 
             if conv_w is not None and episode % C.CONV_EVAL_EVERY_N == 0:
                 actor.eval()
@@ -329,9 +376,9 @@ def train(kind: str = "marl") -> str:
                 conv_f.flush()
                 actor.train()
                 save_checkpoint(os.path.join(ckpt_dir, f"conv_ep_{episode:04d}.pt"), kind, actor, critic, env,
-                                episode, global_step, pid)
+                                episode, global_step, pid, pid_intra=pid_intra)
 
-        save_checkpoint(os.path.join(ckpt_dir, "final.pt"), kind, actor, critic, env, episode, global_step, pid)
+        save_checkpoint(os.path.join(ckpt_dir, "final.pt"), kind, actor, critic, env, episode, global_step, pid, pid_intra=pid_intra)
     finally:
         run_cfg.update({
             "end_time": time.strftime("%Y-%m-%d %H:%M:%S"),

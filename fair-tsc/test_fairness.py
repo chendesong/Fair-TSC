@@ -121,3 +121,31 @@ def test_per_agent_credit():
     apply_fair_credit(buf, credit, 3.0)
     diff = (a0 - buf.flat["advantage"]).numpy()
     np.testing.assert_allclose(diff, 3.0 * c[buf.flat["agent_idx"].numpy()], rtol=1e-6)
+
+
+def test_intra_credit():
+    """Intra cost: phase-wait Theil per intersection; empty phases skipped;
+    prefix credit ends at T_intra_i and charges each agent its own term."""
+    from fairness import intra_theil_credit, intra_credit_per_step, phase_theil, theil_t_index
+    T, N, P, spc = 6, 2, 3, 2
+    ws = np.zeros((T, N, P))
+    wc = np.zeros((T, N, P))
+    # agent 0: equal waits in all phases -> T_intra = 0
+    ws[:, 0, :] = 10.0
+    wc[:, 0, :] = 1.0
+    # agent 1: NS waits 40 s per person, EW 10 s, PED never queued
+    ws[:, 1, 0] = 80.0
+    wc[:, 1, 0] = 2.0
+    ws[:, 1, 1] = 10.0
+    wc[:, 1, 1] = 1.0
+    out = intra_theil_credit(ws, wc, spc, 1e-6)
+    assert np.isclose(out["per_agent"][0], 0.0, atol=1e-9)
+    assert np.isclose(out["per_agent"][1], theil_t_index(np.array([40.0, 10.0])))
+    assert np.isnan(out["mean_waits"][1, 2])
+    assert np.isclose(out["cost"], out["per_agent"].mean())
+    g = out["gamma_tn"]
+    assert g.shape == (T, N)
+    np.testing.assert_allclose(g[:spc, 1], out["per_agent"][1], rtol=1e-6)   # first cycle: T^(0) = 0
+    assert phase_theil(np.array([5.0, np.nan, np.nan])) == 0.0
+    c = intra_credit_per_step(out, "none", T)
+    np.testing.assert_allclose(c, np.tile(out["per_agent"], (T, 1)), rtol=1e-6)

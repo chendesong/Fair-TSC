@@ -191,6 +191,51 @@ class FairTSCEnv:
     def traffic_signal(self, agent: str):
         return self.sumo_env.traffic_signals[agent]
 
+    def _vehicle_phase_lanes(self, agent: str, ts) -> List[List[str]]:
+        """Incoming lanes served by each vehicle phase (NS = 0, EW = 1): a lane
+        belongs to a phase if one of its controlled links is green in it."""
+        cache = self.__dict__.setdefault("_phase_lane_cache", {})
+        if agent not in cache:
+            links = ts.sumo.trafficlight.getControlledLinks(ts.id)
+            groups: List[List[str]] = []
+            for p in range(ts.num_green_phases - 1):          # last green phase = PED
+                state = ts.green_phases[p].state
+                lanes = []
+                for idx, conns in enumerate(links):
+                    if idx < len(state) and state[idx] in "Gg":
+                        for conn in conns:
+                            if conn and conn[0] in ts.lanes and conn[0] not in lanes:
+                                lanes.append(conn[0])
+                groups.append(lanes)
+            cache[agent] = groups
+        return cache[agent]
+
+    def phase_wait_snapshot(self) -> Dict[str, np.ndarray]:
+        """Per intersection and phase (NS, EW, PED): sum of the current waiting
+        times of queued persons and their number, [N, 3] each.
+
+        Vehicles: halted vehicles (SUMO waiting time > 0) on the lanes served
+        by the phase; every person in a vehicle waits as long as the vehicle,
+        so the per-person mean equals the per-vehicle mean.  Pedestrians:
+        waiting pedestrians over the 4 crosswalks (served by PED).
+        """
+        n = self.num_agents
+        wsum = np.zeros((n, 3), dtype=np.float64)
+        wcnt = np.zeros((n, 3), dtype=np.float64)
+        for i, a in enumerate(self.agent_ids):
+            ts = self.traffic_signal(a)
+            for p, lanes in enumerate(self._vehicle_phase_lanes(a, ts)[:2]):
+                for lane in lanes:
+                    for v in ts.sumo.lane.getLastStepVehicleIDs(lane):
+                        w = float(ts.sumo.vehicle.getWaitingTime(v))
+                        if w > 0.0:
+                            wsum[i, p] += w
+                            wcnt[i, p] += 1.0
+            for d in ts.get_pedestrian_data_per_crossing().values():
+                wsum[i, 2] += float(d["total_wait"])
+                wcnt[i, 2] += float(d["queue"])
+        return {"phase_wait_sum": wsum, "phase_wait_cnt": wcnt}
+
     def intersection_snapshot(self, detailed: bool = False) -> Dict[str, np.ndarray]:
         """Per-intersection quantities at the current step, ordered by agent_ids.
 
@@ -230,6 +275,8 @@ class FairTSCEnv:
                 for v in ts._get_veh_list():
                     vw = max(vw, float(ts.sumo.vehicle.getWaitingTime(v)))
                 out["veh_wait_max"][i] = vw
+        if detailed:
+            out.update(self.phase_wait_snapshot())
         return out
 
     def cycle_logs(self) -> Dict[str, List[dict]]:

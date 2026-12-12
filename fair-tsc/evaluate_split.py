@@ -37,7 +37,7 @@ import numpy as np
 import torch
 
 import config as C
-from fairness import theil_t_index, sacrifice_gaps
+from fairness import phase_mean_waits, phase_theil, theil_t_index, sacrifice_gaps
 from nc_reference import NCReference, save_record
 from networks import SharedActor
 from rollout import phase_duration_stats, run_episode
@@ -168,6 +168,8 @@ def evaluate(
                 raw_rewards=R, agent_ids=np.asarray(env.agent_ids), **m,
             )
             phase = phase_duration_stats(rec.cycle_logs, env.agent_ids)
+            pw = phase_mean_waits(m["phase_wait_sum"].sum(axis=0), m["phase_wait_cnt"].sum(axis=0))   # [N, 3]
+            t_intra = np.asarray([phase_theil(pw[i], C.THEIL_EPS) for i in range(len(env.agent_ids))])
             hours = env.num_seconds / 3600.0
             departed = rec.sim_metrics.get("departed_total", 0.0)
             arrived = rec.sim_metrics.get("arrived_total", 0.0)
@@ -200,6 +202,11 @@ def evaluate(
                 "T_inter": theil_t_index(gaps, eps=C.THEIL_EPS) if gaps is not None else float("nan"),
                 "gap_max": float(gaps.max()) if gaps is not None else float("nan"),
                 "gap_mean": float(gaps.mean()) if gaps is not None else float("nan"),
+                "T_intra": float(t_intra.mean()),
+                "T_intra_max": float(t_intra.max()),
+                "wait_ns_s": float(np.nanmean(pw[:, 0])),
+                "wait_ew_s": float(np.nanmean(pw[:, 1])),
+                "wait_ped_s": float(np.nanmean(pw[:, 2])),
                 "forced_advances": sum(c["forced_advances"] for c in rec.control_counters.values()),
                 "ignored_requests": sum(c["ignored_requests"] for c in rec.control_counters.values()),
             }
@@ -217,6 +224,10 @@ def evaluate(
                     "veh_wait_max_s": float(m["veh_wait_max"][:, i].max()),
                     "violations": float(viol[i]),
                     "gap": float(gaps[i]) if gaps is not None else float("nan"),
+                    "T_intra": float(t_intra[i]),
+                    "wait_ns_s": float(pw[i, 0]),
+                    "wait_ew_s": float(pw[i, 1]),
+                    "wait_ped_s": float(pw[i, 2]),
                     "forced_advances": rec.control_counters[a]["forced_advances"],
                     "ignored_requests": rec.control_counters[a]["ignored_requests"],
                     **phase[a],
@@ -236,6 +247,7 @@ def evaluate(
                 f"[eval {method}] omega={o.omega_id:3d} {o.split}/{o.block}/k{o.k} "
                 f"Q={ep['person_queue_mean']:.1f} vehW={ep['veh_wait_mean_s']:.1f} pedW={ep['ped_wait_mean_s']:.1f} "
                 f"viol={ep['violations_total']:.0f} tel={ep['teleported_total']:.0f} Tinter={ep['T_inter']:.4f} "
+                f"Tintra={ep['T_intra']:.4f} "
                 f"t={time.time() - t0:.0f}s",
                 flush=True,
             )

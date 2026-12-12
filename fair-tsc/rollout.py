@@ -63,12 +63,17 @@ def run_episode(
     risk_cfg: Optional[RiskConfig] = None,
     abs_queue_sigma: Optional[float] = None,
     measure: str = "none",
+    phase_wait: bool = False,
 ) -> EpisodeRecord:
     """Run one full episode of ``actor`` on ``omega``.
 
     buffer   : if given, transitions are stored for PPO (critic required).
     measure  : "none" | "basic" (veh/ped queue, lane q^2) | "detailed"
-               (adds pedestrian and vehicle waiting maxima).
+               (adds pedestrian and vehicle waiting maxima and the per-phase
+               waits below).
+    phase_wait : record phase_wait_sum / phase_wait_cnt [T, N, 3] (waits of
+               queued persons per phase NS, EW, PED) for the intra-intersection
+               fairness cost.
     abs_queue_sigma : FairSignal-style shaping, training reward becomes
                R_i - sigma * (sum_l q_l^2 + sum_z (q^p_z)^2) over vehicle
                lanes l and crosswalks z (abs_queue fairness type only).
@@ -102,6 +107,8 @@ def run_episode(
 
         raw = np.asarray([env.last_raw_rewards[a] for a in env.agent_ids], dtype=np.float64)
         snap = env.intersection_snapshot(detailed=(measure == "detailed")) if measure != "none" else {}
+        if phase_wait and "phase_wait_sum" not in snap:
+            snap.update(env.phase_wait_snapshot())
         for key, val in snap.items():
             meas_rows.setdefault(key, []).append(val)
         train_r = raw - float(abs_queue_sigma) * snap["lane_q_sq"] if need_lane_sq else raw

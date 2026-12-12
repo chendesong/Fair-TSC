@@ -77,6 +77,14 @@ def omegas_for(split: str, manifest: Optional[List[Omega]] = None) -> List[Omega
     return [o for o in manifest if o.split in splits]
 
 
+def train_pool(manifest: Optional[List[Omega]] = None) -> List[Omega]:
+    """Train omegas, restricted to one flow column if FAIR_TSC_TRAIN_FLOW is high / low."""
+    pool = omegas_for("train", manifest)
+    if C.TRAIN_FLOW != "all":
+        pool = [o for o in pool if o.flow_level == C.TRAIN_FLOW]
+    return pool
+
+
 def by_id(manifest: List[Omega]) -> Dict[int, Omega]:
     return {o.omega_id: o for o in manifest}
 
@@ -89,7 +97,7 @@ class TrainOmegaSampler:
     """
 
     def __init__(self, seed: int, manifest: Optional[List[Omega]] = None):
-        self.pool = omegas_for("train", manifest)
+        self.pool = train_pool(manifest)
         if not self.pool:
             raise ValueError("manifest has no train omegas")
         self.rng = np.random.default_rng(int(seed))
@@ -100,7 +108,7 @@ class TrainOmegaSampler:
 
 def convergence_omegas(k: int, manifest: Optional[List[Omega]] = None) -> List[Omega]:
     """One fixed train omega per train block (change list 1.10)."""
-    pool = omegas_for("train", manifest)
+    pool = train_pool(manifest)
     picked = {}
     for o in sorted(pool, key=lambda o: (o.x0, o.y0, o.k)):
         if o.block in picked:

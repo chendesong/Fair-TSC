@@ -163,18 +163,30 @@ def _load_t_ref():
 
 T_REF = _load_t_ref()
 T_REF_FILE = os.environ.get("FAIR_TSC_T_REF_FILE", "").strip()
-# C_tar on the raw T_inter scale.  Provisional 1.2 (= 0.8 x smoke-test
-# MAPPO T_inter ~1.5); recalibrate from pure MAPPO's T_inter, E4 sweeps it.
-FAIR_C_TARGET = float(os.environ.get("FAIR_TSC_C_TARGET", "1.2"))
+# C_tar on the raw T_inter scale; 1.35 locked 12-12 (~0.74 x MAPPO train T_inter at Delta t = 10 s).
+FAIR_C_TARGET = float(os.environ.get("FAIR_TSC_C_TARGET", "1.35"))
 # C_tar for minimax (persons: max_i mean person queue).  Provisional; set
 # below pure MAPPO's value once known.
 MINIMAX_C_TARGET = float(os.environ.get("FAIR_TSC_MINIMAX_C_TARGET", "20.0"))
-PID_KP = float(os.environ.get("FAIR_TSC_PID_KP", "0.50"))
-PID_KI = float(os.environ.get("FAIR_TSC_PID_KI", "0.1"))
+# PID gains locked 12-12: K_P 5, K_I 0.02, K_D 0.1, lambda_max 10, I_max 500.
+PID_KP = float(os.environ.get("FAIR_TSC_PID_KP", "5.0"))
+PID_KI = float(os.environ.get("FAIR_TSC_PID_KI", "0.02"))
 PID_KD = float(os.environ.get("FAIR_TSC_PID_KD", "0.10"))
 PID_LAMBDA_MAX = float(os.environ.get("FAIR_TSC_PID_LAMBDA_MAX", "10.0"))
-PID_INTEGRAL_MAX = float(os.environ.get("FAIR_TSC_PID_INTEGRAL_MAX", "100.0"))   # K_I * I_max = lambda_max
+PID_INTEGRAL_MAX = float(os.environ.get("FAIR_TSC_PID_INTEGRAL_MAX", "500.0"))   # K_I * I_max = lambda_max
 PID_EMA_BETA = float(os.environ.get("FAIR_TSC_PID_EMA_BETA", "0.9"))
+# Intra-intersection fairness (12-12): per intersection, Theil over the phases
+# (NS, EW, PED) of the per-person mean wait of queued persons; constraint
+# mean_i T_intra_i <= INTRA_C_TARGET with its own PID (same gains) and a
+# per-intersection temporal credit.  Works with any FAIRNESS_TYPE (none = intra only).
+INTRA_FAIR = _env_bool("FAIR_TSC_INTRA", "0")
+INTRA_C_TARGET = float(os.environ.get("FAIR_TSC_INTRA_C_TARGET", "0.10"))   # provisional; set from MAPPO's T_intra
+INTRA_LAMBDA_MAX = float(os.environ.get("FAIR_TSC_INTRA_LAMBDA_MAX", str(PID_LAMBDA_MAX)))
+INTRA_INTEGRAL_MAX = float(os.environ.get("FAIR_TSC_INTRA_INTEGRAL_MAX", str(INTRA_LAMBDA_MAX / PID_KI)))
+# Train omegas: all 40, or only the high-flow (x0 = 1) / low-flow (x0 = 4) column.
+TRAIN_FLOW = os.environ.get("FAIR_TSC_TRAIN_FLOW", "all").lower()
+if TRAIN_FLOW not in {"all", "high", "low"}:
+    raise ValueError("FAIR_TSC_TRAIN_FLOW must be all, high or low")
 # eps_delta: sacrifice-gap stabiliser, persons per decision epoch
 THEIL_EPS = float(os.environ.get("FAIR_TSC_THEIL_EPS", "1e-6"))
 
