@@ -91,7 +91,7 @@ def run_name(method: str) -> str:
 
 # ── SUMO simulation and signal timing (paper Table params) ───────────
 NUM_SECONDS = int(os.environ.get("FAIR_TSC_NUM_SECONDS", "3600"))      # T_ep
-DELTA_TIME = int(os.environ.get("FAIR_TSC_DELTA_TIME", "10"))          # Delta t
+DELTA_TIME = int(os.environ.get("FAIR_TSC_DELTA_TIME", "5"))           # Delta t (10 before 12-12)
 YELLOW_TIME = int(os.environ.get("FAIR_TSC_YELLOW_TIME", "5"))         # y
 MIN_GREEN = int(os.environ.get("FAIR_TSC_MIN_GREEN", "5"))             # g_min
 PED_MIN_GREEN = int(os.environ.get("FAIR_TSC_PED_MIN_GREEN", "12"))    # g_p,min
@@ -199,8 +199,10 @@ EVAL_DETERMINISTIC = _env_bool("FAIR_TSC_EVAL_DETERMINISTIC", "1")
 # ── Optimisation (paper Table params) ────────────────────────────────
 ACTOR_LR = float(os.environ.get("FAIR_TSC_ACTOR_LR", "2e-4"))
 CRITIC_LR = float(os.environ.get("FAIR_TSC_CRITIC_LR", "5e-4"))
-GAMMA = 0.99
-GAE_LAMBDA = 0.95
+# Per-step gamma / GAE lambda keep a fixed horizon in seconds: 0.99 / 0.95 per 10 s
+# (= 0.995 / 0.975 at Delta t = 5 s).
+GAMMA = 0.99 ** (DELTA_TIME / 10.0)
+GAE_LAMBDA = 0.95 ** (DELTA_TIME / 10.0)
 CLIP_EPS = 0.2
 ENTROPY_COEFF = 0.01
 VF_COEFF = 0.5

@@ -54,6 +54,10 @@ def load_actor(ckpt_path: str, env, device):
                      ("action_dim", env.action_dim)):
         if key in ckpt and int(ckpt[key]) != int(cur):
             raise ValueError(f"{ckpt_path}: {key}={ckpt[key]} but env has {cur}")
+    dt = (ckpt.get("config") or {}).get("DELTA_TIME")
+    if dt is not None and int(dt) != int(C.DELTA_TIME):
+        raise ValueError(f"{ckpt_path}: trained with DELTA_TIME={dt} but eval uses {C.DELTA_TIME}; "
+                         f"set FAIR_TSC_DELTA_TIME={dt}")
     if ckpt.get("agent_ids") and list(ckpt["agent_ids"]) != list(env.agent_ids):
         raise ValueError(f"{ckpt_path}: agent order differs from env")
     actor = SharedActor(env.local_obs_dim, env.num_agents, env.action_dim, ckpt.get("actor_hidden", C.ACTOR_HIDDEN))
