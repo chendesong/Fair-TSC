@@ -101,6 +101,12 @@ CONTROL_MODE = os.environ.get("FAIR_TSC_CONTROL_MODE", "cyclic").lower()
 if CONTROL_MODE not in {"cyclic", "acyclic"}:
     raise ValueError("FAIR_TSC_CONTROL_MODE must be cyclic or acyclic")
 TIME_TO_TELEPORT = int(os.environ.get("FAIR_TSC_TIME_TO_TELEPORT", "600"))
+# Warm-up (12-12): before every episode the network is filled for WARMUP_SECONDS
+# under a fixed-time plan (WARMUP_GREEN_NS / _EW s green, PED the rest), not
+# recorded or learned; the episode (NUM_SECONDS, the control window) starts after it.
+WARMUP_SECONDS = int(os.environ.get("FAIR_TSC_WARMUP_SECONDS", "0"))
+WARMUP_GREEN_NS = int(os.environ.get("FAIR_TSC_WARMUP_GREEN_NS", "30"))
+WARMUP_GREEN_EW = int(os.environ.get("FAIR_TSC_WARMUP_GREEN_EW", "25"))
 USE_GUI = False
 LIBSUMO = True
 STEPS_PER_EPISODE = NUM_SECONDS // DELTA_TIME                          # N_step
@@ -108,6 +114,8 @@ if CONTROL_MODE == "cyclic":
     if CYCLE_LENGTH % DELTA_TIME != 0 or NUM_SECONDS % CYCLE_LENGTH != 0:
         raise ValueError("T_cyc must divide T_ep and be a multiple of delta_time")
     STEPS_PER_CYCLE = CYCLE_LENGTH // DELTA_TIME                       # |K_m|
+    if WARMUP_SECONDS % CYCLE_LENGTH != 0:
+        raise ValueError("FAIR_TSC_WARMUP_SECONDS must be a whole number of cycles")
     NUM_CYCLES = NUM_SECONDS // CYCLE_LENGTH                           # M
 else:
     STEPS_PER_CYCLE = STEPS_PER_EPISODE

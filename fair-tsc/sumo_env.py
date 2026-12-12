@@ -82,6 +82,8 @@ class FairTSCEnv:
         self.additional_sumo_cmd = additional_sumo_cmd
         self.time_to_teleport = C.TIME_TO_TELEPORT if time_to_teleport is None else int(time_to_teleport)
         self.omega = None
+        self.warmup_seconds = int(C.WARMUP_SECONDS)   # run before the control window, not recorded
+        self._metrics_base: Dict[str, float] = {}
 
         self._par_env = None
         self.agent_ids: List[str] = []
@@ -107,7 +109,7 @@ class FairTSCEnv:
             route_file=self.route_file,
             out_csv_name=self.out_csv_name,
             use_gui=self.use_gui,
-            num_seconds=self.num_seconds,
+            num_seconds=self.num_seconds + self.warmup_seconds,
             delta_time=self.delta_time,
             yellow_time=self.yellow_time,
             min_green=self.min_green,
@@ -159,6 +161,9 @@ class FairTSCEnv:
             seed = int(omega.sumo_seed)
 
         obs_dict, _ = self._par_env.reset(seed=seed)
+        self._metrics_base = {}
+        if self.warmup_seconds > 0:
+            obs_dict = self._warm_up(obs_dict)
         self._phase_seen = {}                       # persons already counted per (agent, phase)
 
         if not self.agent_ids:
@@ -169,6 +174,29 @@ class FairTSCEnv:
             self.action_dim = self._par_env.action_space(self.agent_ids[0]).n
         self.last_raw_rewards = {a: 0.0 for a in self.agent_ids}
         return {a: obs_dict[a].astype(np.float32) for a in self.agent_ids}
+
+    def _warm_up(self, obs_dict):
+        """Fill the network under the fixed-time plan, then clear the counters
+        so the episode statistics cover only the control window."""
+        split = {0: float(C.WARMUP_GREEN_NS), 1: float(C.WARMUP_GREEN_EW)}
+        sumo_env = self.sumo_env
+        agents = sorted(self._par_env.agents)
+        while float(sumo_env.sim_step) < self.warmup_seconds - 1e-9:
+            act = {}
+            for a in agents:
+                ts = sumo_env.traffic_signals[a]
+                served = float(sumo_env.sim_step) - float(ts.green_start)
+                p = int(ts.green_phase)
+                act[a] = int(not ts.is_yellow and p in split and served >= split[p] - 1e-9)
+            obs_dict, _r, _te, _tr, _i = self._par_env.step(act)
+        for a in agents:
+            ts = sumo_env.traffic_signals[a]
+            ts.num_forced_advances = 0
+            ts.num_ignored_requests = 0
+            ts.cycle_log = []
+        raw = self._raw_progress_metrics()
+        self._metrics_base = {k: raw[k] for k in ("departed_total", "arrived_total", "teleported_total")}
+        return obs_dict
 
     def step(
         self, action_dict: Dict[str, int]
@@ -310,6 +338,13 @@ class FairTSCEnv:
         }
 
     def get_simulation_progress_metrics(self) -> Dict[str, float]:
+        """Departed / arrived / teleported during the control window (warm-up excluded)."""
+        out = self._raw_progress_metrics()
+        for k, v in self._metrics_base.items():
+            out[k] -= v
+        return out
+
+    def _raw_progress_metrics(self) -> Dict[str, float]:
         sumo_env = self.sumo_env
         return {
             "departed_total": float(getattr(sumo_env, "num_departed_vehicles", 0.0)),
