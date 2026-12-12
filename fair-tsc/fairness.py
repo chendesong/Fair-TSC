@@ -134,8 +134,8 @@ def minimax_credit(queue_tn: np.ndarray, steps_per_cycle: int) -> Dict[str, np.n
 # ── Intra-intersection fairness (12-12: phases share one cycle) ──────
 
 def phase_mean_waits(wait_sum_np: np.ndarray, wait_cnt_np: np.ndarray) -> np.ndarray:
-    """Per-person mean wait of each phase from summed waits and counts
-    ([..., P]); NaN where the phase had nobody waiting."""
+    """Per-person wait of each phase: summed waiting time / persons ([..., P]);
+    NaN where nobody queued for the phase."""
     s = np.asarray(wait_sum_np, dtype=np.float64)
     c = np.asarray(wait_cnt_np, dtype=np.float64)
     out = np.full(s.shape, np.nan)
@@ -158,9 +158,10 @@ def intra_theil_credit(
 ) -> Dict[str, np.ndarray]:
     """Intra-intersection cost and per-agent temporal credit.
 
-    For intersection i and phase p, W_ip = (sum_t waits) / (sum_t queued
-    persons): the mean current wait of a queued person, averaged over the
-    episode.  T_intra_i = Theil over phases of W_ip; cost = mean_i T_intra_i.
+    For intersection i and phase p, W_ip = (sum_t queue_ip(t) * Delta t) /
+    (persons who queued for p): total waiting time per person of the phase
+    (Little's law: the reward's queue summed over time is the waiting time).
+    T_intra_i = Theil over phases of W_ip; cost = mean_i T_intra_i.
     Each intersection is charged only its own term, in time like Gamma(t):
     Gamma_i(t) = T_intra_i - T_intra_i^(m(t)-1), from the prefix over cycles.
     """

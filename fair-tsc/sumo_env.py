@@ -159,6 +159,7 @@ class FairTSCEnv:
             seed = int(omega.sumo_seed)
 
         obs_dict, _ = self._par_env.reset(seed=seed)
+        self._phase_seen = {}                       # persons already counted per (agent, phase)
 
         if not self.agent_ids:
             self.agent_ids = sorted(self._par_env.agents)
@@ -211,29 +212,46 @@ class FairTSCEnv:
         return cache[agent]
 
     def phase_wait_snapshot(self) -> Dict[str, np.ndarray]:
-        """Per intersection and phase (NS, EW, PED): sum of the current waiting
-        times of queued persons and their number, [N, 3] each.
+        """Per intersection and phase (NS, EW, PED), [N, 3] each:
 
-        Vehicles: halted vehicles (SUMO waiting time > 0) on the lanes served
-        by the phase; every person in a vehicle waits as long as the vehicle,
-        so the per-person mean equals the per-vehicle mean.  Pedestrians:
-        waiting pedestrians over the 4 crosswalks (served by PED).
+        phase_wait_sum : queue * Delta t at this epoch (person-seconds of
+                         waiting; halted vehicles on the lanes the phase
+                         serves, waiting pedestrians on the 4 crosswalks,
+                         same counts as the reward)
+        phase_wait_cnt : persons seen queuing for that phase for the first
+                         time this episode
+
+        Summed over the episode, sum / cnt = total waiting time per person
+        of the phase.  Vehicles are counted per vehicle in both: every
+        occupant waits as long as the vehicle, so psi_occ cancels.
         """
         n = self.num_agents
+        dt = float(self.delta_time)
         wsum = np.zeros((n, 3), dtype=np.float64)
         wcnt = np.zeros((n, 3), dtype=np.float64)
+        sumo = self.traffic_signal(self.agent_ids[0]).sumo
+        seen = self.__dict__.setdefault("_phase_seen", {})
+        ped_by_crossing: Dict[str, List[str]] = {}
+        for pid in sumo.person.getIDList():
+            edge = sumo.person.getNextEdge(pid)
+            if edge.startswith(":") and sumo.person.getWaitingTime(pid) > 0 and sumo.person.getSpeed(pid) < 0.1:
+                ped_by_crossing.setdefault(edge, []).append(pid)
         for i, a in enumerate(self.agent_ids):
             ts = self.traffic_signal(a)
-            for p, lanes in enumerate(self._vehicle_phase_lanes(a, ts)[:2]):
-                for lane in lanes:
-                    for v in ts.sumo.lane.getLastStepVehicleIDs(lane):
-                        w = float(ts.sumo.vehicle.getWaitingTime(v))
-                        if w > 0.0:
-                            wsum[i, p] += w
-                            wcnt[i, p] += 1.0
-            for d in ts.get_pedestrian_data_per_crossing().values():
-                wsum[i, 2] += float(d["total_wait"])
-                wcnt[i, 2] += float(d["queue"])
+            groups = [list(g) for g in self._vehicle_phase_lanes(a, ts)[:2]]
+            groups.append(None)
+            for p, lanes in enumerate(groups):
+                if lanes is None:
+                    ids = [pid for c in ts.crossing_ids for pid in ped_by_crossing.get(c, [])]
+                else:
+                    ids = [v for lane in lanes for v in sumo.lane.getLastStepVehicleIDs(lane)
+                           if sumo.vehicle.getSpeed(v) < 0.1]
+                wsum[i, p] = dt * len(ids)
+                key = (a, p)
+                bucket = seen.setdefault(key, set())
+                new = [x for x in ids if x not in bucket]
+                bucket.update(new)
+                wcnt[i, p] = float(len(new))
         return {"phase_wait_sum": wsum, "phase_wait_cnt": wcnt}
 
     def intersection_snapshot(self, detailed: bool = False) -> Dict[str, np.ndarray]:
