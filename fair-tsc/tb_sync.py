@@ -36,7 +36,7 @@ def read_csv(path):
 
 
 def short_name(run_dir):
-    """mappo_4x4_nyc_real_s24_ep3000_riga_20261209_0914 -> MAPPO_3000_riga."""
+    """mappo_4x4_nyc_real_s24_ep3000_riga_20261209_0914 -> MAPPO_3000_s24_riga."""
     base = os.path.basename(run_dir.rstrip("/"))
     cfg = {}
     p = os.path.join(run_dir, "run_config.json")
@@ -51,18 +51,17 @@ def short_name(run_dir):
     eps = int(s.get("TOTAL_STEPS", 0)) // STEPS_PER_EP if s.get("TOTAL_STEPS") else 0
     parts = [label, str(eps) if eps else "?"]
     if method == "fair_tsc":
-        if "pidfix" in base:
-            parts.append("newPID")
         ct = s.get("FAIR_C_TARGET")
         if ct is not None:
             parts.append(f"Ctar{float(ct):g}")
-    if cfg.get("team_reward") and method == "mappo":      # cooperative MAPPO (team reward), own seed per host
-        parts += ["team", f"s{s.get('SEED', '?')}"]
-    elif method == "mappo" and s.get("SEED", 24) != 24:
-        parts.append(f"s{s['SEED']}")
+    seed = s.get("SEED")
+    if seed is None:
+        m = re.search(r"_s(\d+)_", base)
+        seed = m.group(1) if m else "?"
+    parts.append(f"s{seed}")                         # one curve per training seed
     m = re.search(r"_ep\d+_([a-z]+)_\d{8}", base)
-    if m and m.group(1) != "pidfix":
-        parts.append(m.group(1))                     # host tag for the repeated MAPPO runs
+    if m:
+        parts.append(m.group(1))                     # host tag (two MAPPO s24 runs on riga / budapest)
     return "_".join(parts), base
 
 
