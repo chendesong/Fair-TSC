@@ -143,6 +143,25 @@ def phase_mean_waits(wait_sum_np: np.ndarray, wait_cnt_np: np.ndarray) -> np.nda
     return out
 
 
+def phase_values(wait_sum_np: np.ndarray, wait_cnt_np: np.ndarray, basis: str = "wait",
+                 psi_occ: float = 1.0) -> np.ndarray:
+    """What the intra metric compares across the phases (NS, EW, PED), [..., 3].
+
+    wait : per-person wait, sum / persons (NaN where nobody queued);
+    queue: person-weighted queue summed over time (vehicles x psi_occ, as in the
+           reward); proportional to the phase's mean queue in persons, so the
+           metric (scale-free) sees the phases' waiting burden, not divided by demand.
+    """
+    if basis == "wait":
+        return phase_mean_waits(wait_sum_np, wait_cnt_np)
+    if basis == "queue":
+        s = np.asarray(wait_sum_np, dtype=np.float64)
+        w = np.ones(s.shape[-1], dtype=np.float64)
+        w[:2] = float(psi_occ)
+        return s * w
+    raise ValueError(f"unknown intra basis {basis!r}")
+
+
 def phase_theil(mean_waits_p: np.ndarray, eps: float = 1e-6) -> float:
     """Theil-T over the phases that had someone waiting (0 if fewer than 2)."""
     w = np.asarray(mean_waits_p, dtype=np.float64)
@@ -174,13 +193,17 @@ def intra_theil_credit(
     steps_per_cycle: int,
     eps: float,
     metric: str = "theil",
+    basis: str = "wait",
+    psi_occ: float = 1.0,
 ) -> Dict[str, np.ndarray]:
     """Intra-intersection cost and per-agent temporal credit.
 
     For intersection i and phase p, W_ip = (sum_t queue_ip(t) * Delta t) /
     (persons who queued for p): total waiting time per person of the phase
     (Little's law: the reward's queue summed over time is the waiting time).
-    T_intra_i = Theil over phases of W_ip; cost = mean_i T_intra_i.
+    With basis="queue" the phases are compared by sum_t queue_ip(t) * Delta t
+    (vehicles x psi_occ) instead, i.e. by mean queue in persons (12-13).
+    T_intra_i = metric over phases; cost = mean_i T_intra_i.
     Each intersection is charged only its own term, in time like Gamma(t):
     Gamma_i(t) = T_intra_i - T_intra_i^(m(t)-1), from the prefix over cycles.
     """
@@ -196,11 +219,12 @@ def intra_theil_credit(
     cs, cc = np.cumsum(ws, axis=0), np.cumsum(wc, axis=0)
     running = np.zeros((n_cycles + 1, n_agent), dtype=np.float64)   # T_i^(0) = 0
     for m in range(1, n_cycles + 1):
-        mw = phase_mean_waits(cs[m * spc - 1], cc[m * spc - 1])     # [N, P]
+        mw = phase_values(cs[m * spc - 1], cc[m * spc - 1], basis, psi_occ)     # [N, P]
         running[m] = [phase_intra(mw[i], eps, metric) for i in range(n_agent)]
     per_agent = running[n_cycles]
     mean_waits = phase_mean_waits(ws.sum(axis=0), wc.sum(axis=0))
-    direct = np.asarray([phase_intra(mean_waits[i], eps, metric) for i in range(n_agent)])
+    vals = phase_values(ws.sum(axis=0), wc.sum(axis=0), basis, psi_occ)
+    direct = np.asarray([phase_intra(vals[i], eps, metric) for i in range(n_agent)])
     assert np.allclose(per_agent, direct, rtol=1e-9, atol=1e-12), "running T_intra^(M) != T_intra"
     cycle_of_step = np.arange(n_step) // spc
     gamma_tn = per_agent[None, :] - running[cycle_of_step]          # [T, N]

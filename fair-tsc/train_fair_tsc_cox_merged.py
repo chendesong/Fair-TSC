@@ -78,6 +78,8 @@ def method_name(kind: str) -> str:
         base = "intra" if C.FAIRNESS_TYPE == "none" else base + "_intra"
         if C.INTRA_METRIC != "theil":
             base += "_" + C.INTRA_METRIC
+        if C.INTRA_BASIS != "wait":
+            base += "_" + C.INTRA_BASIS
     return base
 
 
@@ -308,7 +310,8 @@ def train(kind: str = "marl") -> str:
                          "wait_ns": np.nan, "wait_ew": np.nan, "wait_ped": np.nan}
             if measure_intra:
                 intra = intra_theil_credit(rec.measures["phase_wait_sum"], rec.measures["phase_wait_cnt"],
-                                           C.STEPS_PER_CYCLE, C.THEIL_EPS, C.INTRA_METRIC)
+                                           C.STEPS_PER_CYCLE, C.THEIL_EPS, C.INTRA_METRIC,
+                                           C.INTRA_BASIS, C.PSI_OCC)
                 mw = np.nanmean(intra["mean_waits"], axis=0)
                 row_intra.update({"T_intra": intra["cost"], "intra_max": float(intra["per_agent"].max()),
                                   "wait_ns": float(mw[0]), "wait_ew": float(mw[1]), "wait_ped": float(mw[2])})

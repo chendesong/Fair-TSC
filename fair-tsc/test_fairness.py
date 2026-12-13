@@ -162,3 +162,18 @@ def test_intra_credit():
     assert gain["upper"] < gain["theil"]
     c = intra_credit_per_step(out, "none", T)
     np.testing.assert_allclose(c, np.tile(out["per_agent"], (T, 1)), rtol=1e-6)
+    # queue basis: phases compared by summed queue (vehicles x psi_occ), not per person;
+    # agent 1: NS 80 x 1.5 = 120, EW 10 x 1.5 = 15, PED 0 (counts, an empty phase is 0, not skipped)
+    oq = intra_theil_credit(ws, wc, spc, 1e-6, metric="upper", basis="queue", psi_occ=1.5)
+    q1 = np.array([120.0, 15.0, 0.0]) * T + 1e-6
+    r1 = q1 / q1.mean()
+    assert np.isclose(oq["per_agent"][1], np.where(r1 > 1, r1 * np.log(r1), 0).sum() / 3)
+    r0 = np.array([15.0, 15.0, 10.0]) / (40.0 / 3)                    # agent 0: equal counts, vehicles x 1.5
+    assert np.isclose(oq["per_agent"][0], 2 * r0[0] * np.log(r0[0]) / 3, rtol=1e-6)
+    # many pedestrians with a short per-person wait: wait basis ranks PED lowest, queue basis highest
+    wsp = np.zeros((spc, 1, P)); wcp = np.zeros((spc, 1, P))
+    wsp[:, 0] = [40.0, 40.0, 100.0]; wcp[:, 0] = [1.0, 1.0, 5.0]
+    from fairness import phase_values
+    vw = phase_values(wsp.sum(0), wcp.sum(0), "wait")[0]
+    vq = phase_values(wsp.sum(0), wcp.sum(0), "queue", 1.5)[0]
+    assert vw.argmin() == 2 and vq.argmax() == 2

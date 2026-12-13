@@ -37,7 +37,7 @@ import numpy as np
 import torch
 
 import config as C
-from fairness import phase_mean_waits, phase_intra, theil_t_index, sacrifice_gaps
+from fairness import phase_mean_waits, phase_intra, phase_values, theil_t_index, sacrifice_gaps
 from nc_reference import NCReference, save_record
 from networks import SharedActor
 from rollout import phase_duration_stats, run_episode
@@ -169,7 +169,12 @@ def evaluate(
             )
             phase = phase_duration_stats(rec.cycle_logs, env.agent_ids)
             pw = phase_mean_waits(m["phase_wait_sum"].sum(axis=0), m["phase_wait_cnt"].sum(axis=0))   # [N, 3]
-            t_intra = np.asarray([phase_intra(pw[i], C.THEIL_EPS, C.INTRA_METRIC) for i in range(len(env.agent_ids))])
+            pv = phase_values(m["phase_wait_sum"].sum(axis=0), m["phase_wait_cnt"].sum(axis=0),
+                              C.INTRA_BASIS, C.PSI_OCC)
+            t_intra = np.asarray([phase_intra(pv[i], C.THEIL_EPS, C.INTRA_METRIC) for i in range(len(env.agent_ids))])
+            # mean queue per phase in persons (vehicles x psi_occ), network mean over intersections
+            pq = phase_values(m["phase_wait_sum"].sum(axis=0), m["phase_wait_cnt"].sum(axis=0),
+                              "queue", C.PSI_OCC).mean(axis=0) / float(env.num_seconds)
             hours = env.num_seconds / 3600.0
             departed = rec.sim_metrics.get("departed_total", 0.0)
             arrived = rec.sim_metrics.get("arrived_total", 0.0)
@@ -209,6 +214,7 @@ def evaluate(
                 "wait_ns_s": float(np.nanmean(pw[:, 0])),
                 "wait_ew_s": float(np.nanmean(pw[:, 1])),
                 "wait_ped_s": float(np.nanmean(pw[:, 2])),
+                "queue_ns": float(pq[0]), "queue_ew": float(pq[1]), "queue_ped": float(pq[2]),
                 "forced_advances": sum(c["forced_advances"] for c in rec.control_counters.values()),
                 "ignored_requests": sum(c["ignored_requests"] for c in rec.control_counters.values()),
             }

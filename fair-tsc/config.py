@@ -205,6 +205,11 @@ INTRA_FAIR = _env_bool("FAIR_TSC_INTRA", "0")
 INTRA_METRIC = os.environ.get("FAIR_TSC_INTRA_METRIC", "theil").lower()
 if INTRA_METRIC not in {"theil", "upper", "worst"}:
     raise ValueError("FAIR_TSC_INTRA_METRIC must be theil, upper or worst")
+# What the intra metric compares across phases (12-13): wait = per-person wait;
+# queue = mean queue in persons (vehicles x PSI_OCC, as in the reward).
+INTRA_BASIS = os.environ.get("FAIR_TSC_INTRA_BASIS", "wait").lower()
+if INTRA_BASIS not in {"wait", "queue"}:
+    raise ValueError("FAIR_TSC_INTRA_BASIS must be wait or queue")
 INTRA_C_TARGET = float(os.environ.get("FAIR_TSC_INTRA_C_TARGET", "0.10"))   # provisional; set from MAPPO's T_intra
 INTRA_LAMBDA_MAX = float(os.environ.get("FAIR_TSC_INTRA_LAMBDA_MAX", str(PID_LAMBDA_MAX)))
 INTRA_INTEGRAL_MAX = float(os.environ.get("FAIR_TSC_INTRA_INTEGRAL_MAX", str(INTRA_LAMBDA_MAX / PID_KI)))
