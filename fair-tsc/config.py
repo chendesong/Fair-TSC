@@ -188,6 +188,13 @@ PID_EMA_BETA = float(os.environ.get("FAIR_TSC_PID_EMA_BETA", "0.9"))
 # mean_i T_intra_i <= INTRA_C_TARGET with its own PID (same gains) and a
 # per-intersection temporal credit.  Works with any FAIRNESS_TYPE (none = intra only).
 INTRA_FAIR = _env_bool("FAIR_TSC_INTRA", "0")
+# Intra metric over the per-person phase waits W_p of one intersection (12-13):
+#   theil : Theil-T over phases (symmetric: a below-mean phase also counts)
+#   upper : one-sided Theil, (1/P) sum over phases with W_p > mean of (W_p/mean) ln(W_p/mean)
+#   worst : worst phase relative to the mean, max_p W_p / mean - 1
+INTRA_METRIC = os.environ.get("FAIR_TSC_INTRA_METRIC", "theil").lower()
+if INTRA_METRIC not in {"theil", "upper", "worst"}:
+    raise ValueError("FAIR_TSC_INTRA_METRIC must be theil, upper or worst")
 INTRA_C_TARGET = float(os.environ.get("FAIR_TSC_INTRA_C_TARGET", "0.10"))   # provisional; set from MAPPO's T_intra
 INTRA_LAMBDA_MAX = float(os.environ.get("FAIR_TSC_INTRA_LAMBDA_MAX", str(PID_LAMBDA_MAX)))
 INTRA_INTEGRAL_MAX = float(os.environ.get("FAIR_TSC_INTRA_INTEGRAL_MAX", str(INTRA_LAMBDA_MAX / PID_KI)))

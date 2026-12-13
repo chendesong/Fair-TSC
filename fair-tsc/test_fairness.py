@@ -147,5 +147,18 @@ def test_intra_credit():
     assert g.shape == (T, N)
     np.testing.assert_allclose(g[:spc, 1], out["per_agent"][1], rtol=1e-6)   # first cycle: T^(0) = 0
     assert phase_theil(np.array([5.0, np.nan, np.nan])) == 0.0
+    from fairness import phase_intra
+    w = np.array([37.0, 59.0, 36.0])
+    r = w / w.mean()
+    assert np.isclose(phase_intra(w, 0.0, "upper"), r[1] * np.log(r[1]) / 3)
+    assert np.isclose(phase_intra(w, 0.0, "worst"), r.max() - 1)
+    assert np.isclose(phase_intra(w, 1e-6, "theil"), theil_t_index(w))
+    # one-sided: raising the below-mean phase helps less than under Theil
+    w2 = np.array([37.0, 59.0, 40.0])
+    for m in ("upper", "worst"):
+        o2 = intra_theil_credit(ws, wc, spc, 1e-6, metric=m)
+        assert np.isclose(o2["per_agent"][0], 0.0, atol=1e-6)
+    gain = {m: 1 - phase_intra(w2, 0.0, m) / phase_intra(w, 0.0, m) for m in ("theil", "upper")}
+    assert gain["upper"] < gain["theil"]
     c = intra_credit_per_step(out, "none", T)
     np.testing.assert_allclose(c, np.tile(out["per_agent"], (T, 1)), rtol=1e-6)

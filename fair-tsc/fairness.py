@@ -150,11 +150,30 @@ def phase_theil(mean_waits_p: np.ndarray, eps: float = 1e-6) -> float:
     return theil_t_index(w, eps=eps) if w.size >= 2 else 0.0
 
 
+def phase_intra(mean_waits_p: np.ndarray, eps: float = 1e-6, metric: str = "theil") -> float:
+    """Intra-intersection inequality of the per-person phase waits (0 if fewer
+    than 2 phases had someone waiting). theil: Theil-T; upper: only phases above
+    the mean count (one-sided Theil); worst: max / mean - 1."""
+    w = np.asarray(mean_waits_p, dtype=np.float64)
+    w = np.maximum(w[np.isfinite(w)], 0.0) + eps
+    if w.size < 2:
+        return 0.0
+    if metric == "theil":
+        return theil_t_index(w - eps, eps=eps)
+    r = w / w.mean()
+    if metric == "upper":
+        return float(np.where(r > 1.0, r * np.log(r), 0.0).sum() / r.size)
+    if metric == "worst":
+        return float(r.max() - 1.0)
+    raise ValueError(f"unknown intra metric {metric!r}")
+
+
 def intra_theil_credit(
     wait_sum_tnp: np.ndarray,
     wait_cnt_tnp: np.ndarray,
     steps_per_cycle: int,
     eps: float,
+    metric: str = "theil",
 ) -> Dict[str, np.ndarray]:
     """Intra-intersection cost and per-agent temporal credit.
 
@@ -178,10 +197,10 @@ def intra_theil_credit(
     running = np.zeros((n_cycles + 1, n_agent), dtype=np.float64)   # T_i^(0) = 0
     for m in range(1, n_cycles + 1):
         mw = phase_mean_waits(cs[m * spc - 1], cc[m * spc - 1])     # [N, P]
-        running[m] = [phase_theil(mw[i], eps) for i in range(n_agent)]
+        running[m] = [phase_intra(mw[i], eps, metric) for i in range(n_agent)]
     per_agent = running[n_cycles]
     mean_waits = phase_mean_waits(ws.sum(axis=0), wc.sum(axis=0))
-    direct = np.asarray([phase_theil(mean_waits[i], eps) for i in range(n_agent)])
+    direct = np.asarray([phase_intra(mean_waits[i], eps, metric) for i in range(n_agent)])
     assert np.allclose(per_agent, direct, rtol=1e-9, atol=1e-12), "running T_intra^(M) != T_intra"
     cycle_of_step = np.arange(n_step) // spc
     gamma_tn = per_agent[None, :] - running[cycle_of_step]          # [T, N]

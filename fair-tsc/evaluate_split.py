@@ -37,7 +37,7 @@ import numpy as np
 import torch
 
 import config as C
-from fairness import phase_mean_waits, phase_theil, theil_t_index, sacrifice_gaps
+from fairness import phase_mean_waits, phase_intra, theil_t_index, sacrifice_gaps
 from nc_reference import NCReference, save_record
 from networks import SharedActor
 from rollout import phase_duration_stats, run_episode
@@ -169,7 +169,7 @@ def evaluate(
             )
             phase = phase_duration_stats(rec.cycle_logs, env.agent_ids)
             pw = phase_mean_waits(m["phase_wait_sum"].sum(axis=0), m["phase_wait_cnt"].sum(axis=0))   # [N, 3]
-            t_intra = np.asarray([phase_theil(pw[i], C.THEIL_EPS) for i in range(len(env.agent_ids))])
+            t_intra = np.asarray([phase_intra(pw[i], C.THEIL_EPS, C.INTRA_METRIC) for i in range(len(env.agent_ids))])
             hours = env.num_seconds / 3600.0
             departed = rec.sim_metrics.get("departed_total", 0.0)
             arrived = rec.sim_metrics.get("arrived_total", 0.0)
