@@ -155,7 +155,7 @@ VIOLATIONS_ENABLED = _env_bool("FAIR_TSC_VIOLATIONS", "1")
 # 2002; TRR 1865, 2004): mean entry 0.7 s after the end of yellow, about 80 %
 # within 1.0 s; field average 4.1 red-light runners per 1000 vehicles.
 VEH_RLR = _env_bool("FAIR_TSC_VEH_RLR", "0")
-VEH_RLR_SHARE = float(os.environ.get("FAIR_TSC_VEH_RLR_SHARE", "0.05"))
+VEH_RLR_SHARE = float(os.environ.get("FAIR_TSC_VEH_RLR_SHARE", "0.45"))   # 4.2 runners / 1000 entries under pi_NC (quick test, val)
 VEH_RLR_TAU_MEAN = float(os.environ.get("FAIR_TSC_VEH_RLR_TAU_MEAN", "0.7"))
 VEH_RLR_TAU_MAX = float(os.environ.get("FAIR_TSC_VEH_RLR_TAU_MAX", "3.0"))
 
