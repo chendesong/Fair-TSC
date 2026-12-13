@@ -454,3 +454,98 @@ class RiskEventInjector:
                 else 0.0
             ),
         }
+
+
+class VehicleRedRunning:
+    """Vehicle red-light running at the end of yellow / start of red.
+
+    A share of drivers (decided by a hash of omega seed and vehicle id, so the
+    same drivers in every method) ignore yellow and keep driving for tau s into
+    red (SUMO junction-model parameters jmDriveAfterYellowTime /
+    jmDriveAfterRedTime); tau ~ Exp(mean) capped.  A violation is a vehicle that
+    enters a signal-controlled movement (its first internal lane) while that
+    movement shows red.  Counted every simulation second; only the first
+    tau_max + 1 s of each red are checked, since nobody enters later.
+    Vehicles already in the network (warm-up) are assigned on creation.
+    """
+
+    def __init__(self, env, seed: int, share: float = C.VEH_RLR_SHARE,
+                 tau_mean: float = C.VEH_RLR_TAU_MEAN, tau_max: float = C.VEH_RLR_TAU_MAX):
+        self.env = env
+        self.seed = int(seed)
+        self.share = float(share)
+        self.tau_mean = float(tau_mean)
+        self.tau_max = float(tau_max)
+        self.num_events = 0
+        self.num_aggressive = 0
+        self.num_entries = 0          # vehicle entries into signal-controlled movements (denominator)
+        self._on_via: Dict[Tuple[str, int], set] = {}
+        self.events: List[Dict] = []
+        sumo_env = env._walk_to_sumo_env()
+        self.sumo = sumo_env.sumo
+        self._links: Dict[str, List[Tuple[int, str]]] = {}   # ts -> [(link index, via lane)]
+        self._red_since: Dict[Tuple[str, int], float] = {}
+        self._seen: Dict[Tuple[str, int], set] = {}
+        self._prev_state: Dict[str, str] = {}
+        for ts_id in sumo_env.traffic_signals:
+            links = []
+            for idx, group in enumerate(self.sumo.trafficlight.getControlledLinks(ts_id)):
+                if group and group[0][2] and not self.sumo.lane.getAllowed(group[0][0]) == ["pedestrian"]:
+                    links.append((idx, group[0][2]))
+            self._links[ts_id] = links
+            self._prev_state[ts_id] = self.sumo.trafficlight.getRedYellowGreenState(ts_id)
+        for vid in self.sumo.vehicle.getIDList():
+            self._assign(vid)
+        sumo_env.step_callbacks.append(self.step_second)
+
+    def _uniform(self, vid: str, salt: str) -> float:
+        h = hashlib.blake2b(f"{self.seed}|{vid}|{salt}".encode(), digest_size=8).digest()
+        return (int.from_bytes(h, "big") + 0.5) / 2.0 ** 64
+
+    def _assign(self, vid: str) -> None:
+        if self.sumo.vehicle.getVehicleClass(vid) == "pedestrian":
+            return
+        if self._uniform(vid, "rlr") >= self.share:
+            return
+        tau = min(self.tau_max, -self.tau_mean * math.log(self._uniform(vid, "tau")))
+        self.sumo.vehicle.setParameter(vid, "junctionModel.jmDriveAfterYellowTime", "3600")
+        self.sumo.vehicle.setParameter(vid, "junctionModel.jmDriveAfterRedTime", f"{tau:.3f}")
+        self.num_aggressive += 1
+
+    def step_second(self) -> None:
+        for vid in self.sumo.simulation.getDepartedIDList():
+            self._assign(vid)
+        now = float(self.sumo.simulation.getTime())
+        for ts_id, links in self._links.items():
+            state = self.sumo.trafficlight.getRedYellowGreenState(ts_id)
+            prev = self._prev_state[ts_id]
+            for idx, via in links:
+                key = (ts_id, idx)
+                s = state[idx]
+                on = set(self.sumo.lane.getLastStepVehicleIDs(via))
+                self.num_entries += len(on - self._on_via.get(key, set()))
+                self._on_via[key] = on
+                if s in "rR" and prev[idx] not in "rR":
+                    self._red_since[key] = now
+                if s in "yY":
+                    # vehicles entering on yellow are legal; remember them
+                    self._seen[key] = set(on)
+                elif s in "rR" and now - self._red_since.get(key, -1e9) <= self.tau_max + 1.0:
+                    seen = self._seen.setdefault(key, set())
+                    for vid in on:
+                        if vid not in seen:
+                            seen.add(vid)
+                            self.num_events += 1
+                            self.events.append({"agent_id": ts_id, "time": now, "vehicle": vid,
+                                                "after_red_s": now - self._red_since[key]})
+                elif s in "gG":
+                    self._seen.pop(key, None)
+            self._prev_state[ts_id] = state
+
+    def events_per_agent(self) -> Dict[str, int]:
+        return dict(Counter(str(e["agent_id"]) for e in self.events))
+
+    def summary(self) -> Dict[str, float]:
+        return {"veh_red_runs": int(self.num_events), "veh_aggressive_drivers": int(self.num_aggressive),
+                "veh_movement_entries": int(self.num_entries),
+                "veh_red_runs_per_1000_entries": 1000.0 * self.num_events / max(self.num_entries, 1)}

@@ -15,7 +15,7 @@ import numpy as np
 import torch
 
 import config as C
-from violation_model import RiskConfig, RiskEventInjector
+from violation_model import RiskConfig, RiskEventInjector, VehicleRedRunning
 
 
 def default_risk_config() -> RiskConfig:
@@ -33,6 +33,7 @@ class EpisodeRecord:
     risk_summary: Dict[str, float] = field(default_factory=dict)
     risk_events_per_agent: Dict[str, int] = field(default_factory=dict)
     risk_events: List[Dict] = field(default_factory=list)
+    veh_rlr_per_agent: Dict[str, int] = field(default_factory=dict)
     cycle_logs: Dict[str, List[dict]] = field(default_factory=dict)
     control_counters: Dict[str, Dict[str, int]] = field(default_factory=dict)
     sim_metrics: Dict[str, float] = field(default_factory=dict)
@@ -84,6 +85,7 @@ def run_episode(
         injector = RiskEventInjector(
             env, risk_cfg or default_risk_config(), seed=int(omega.sumo_seed), horizon_seconds=env.num_seconds
         )
+    rlr = VehicleRedRunning(env, seed=int(omega.sumo_seed)) if C.VEH_RLR else None
     need_lane_sq = abs_queue_sigma is not None
     if need_lane_sq and measure == "none":
         measure = "basic"
@@ -149,6 +151,9 @@ def run_episode(
         rec.risk_events = injector.export_events()
     else:
         rec.risk_summary = {"risk_events": 0, "risk_vehicle_slowdowns": 0}
+    if rlr is not None:
+        rec.risk_summary.update(rlr.summary())
+        rec.veh_rlr_per_agent = rlr.events_per_agent()
     return rec
 
 

@@ -197,6 +197,8 @@ def evaluate(
                 "arrived_total": arrived,
                 "teleported_total": rec.sim_metrics.get("teleported_total", 0.0),
                 "violations_total": float(viol.sum()),
+                "veh_red_runs_total": float(sum(rec.veh_rlr_per_agent.values())),
+                "veh_red_runs_per_1000": float(rec.risk_summary.get("veh_red_runs_per_1000_entries", 0.0)),
                 "violations_per_hour": float(viol.sum()) / hours,
                 "violation_vehicle_slowdowns": rec.risk_summary.get("risk_vehicle_slowdowns", 0),
                 "T_inter": theil_t_index(gaps, eps=C.THEIL_EPS) if gaps is not None else float("nan"),
@@ -223,6 +225,7 @@ def evaluate(
                     "ped_wait_max_s": float(m["ped_wait_max"][:, i].max()),
                     "veh_wait_max_s": float(m["veh_wait_max"][:, i].max()),
                     "violations": float(viol[i]),
+                    "veh_red_runs": float(rec.veh_rlr_per_agent.get(a, 0)),
                     "gap": float(gaps[i]) if gaps is not None else float("nan"),
                     "T_intra": float(t_intra[i]),
                     "wait_ns_s": float(pw[i, 0]),
@@ -246,7 +249,7 @@ def evaluate(
             print(
                 f"[eval {method}] omega={o.omega_id:3d} {o.split}/{o.block}/k{o.k} "
                 f"Q={ep['person_queue_mean']:.1f} vehW={ep['veh_wait_mean_s']:.1f} pedW={ep['ped_wait_mean_s']:.1f} "
-                f"viol={ep['violations_total']:.0f} tel={ep['teleported_total']:.0f} Tinter={ep['T_inter']:.4f} "
+                f"viol={ep['violations_total']:.0f} rlr={ep['veh_red_runs_total']:.0f} tel={ep['teleported_total']:.0f} Tinter={ep['T_inter']:.4f} "
                 f"Tintra={ep['T_intra']:.4f} "
                 f"t={time.time() - t0:.0f}s",
                 flush=True,

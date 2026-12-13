@@ -232,7 +232,7 @@ def train(kind: str = "marl") -> str:
         "lambda_fair", "C_fair_ema", "pid_error", "pid_integral", "pid_derivative",
         "T_intra", "intra_max", "lambda_intra", "C_intra_ema",
         "wait_ns", "wait_ew", "wait_ped",
-        "risk_events", "risk_vehicle_slowdowns", "teleported_total", "departed_total", "arrived_total",
+        "risk_events", "veh_red_runs", "risk_vehicle_slowdowns", "teleported_total", "departed_total", "arrived_total",
         "forced_advances", "ignored_requests",
         "reward_norm_std", "adv_mean_raw", "adv_std_raw",
         "policy_loss", "value_loss", "entropy", "approx_kl", "clip_frac", "explained_var",
@@ -337,6 +337,7 @@ def train(kind: str = "marl") -> str:
                 **{k: pid_stats.get(k, np.nan) for k in ("lambda_fair", "C_fair_ema", "pid_error",
                                                           "pid_integral", "pid_derivative")},
                 "risk_events": rec.risk_summary.get("risk_events", 0),
+                "veh_red_runs": rec.risk_summary.get("veh_red_runs", 0),
                 "risk_vehicle_slowdowns": rec.risk_summary.get("risk_vehicle_slowdowns", 0),
                 "teleported_total": rec.sim_metrics.get("teleported_total", 0.0),
                 "departed_total": rec.sim_metrics.get("departed_total", 0.0),
@@ -357,7 +358,7 @@ def train(kind: str = "marl") -> str:
                 f"[{name}] ep={episode:4d} step={global_step:7d}/{C.TOTAL_STEPS} omega={omega.omega_id:3d}"
                 f"({omega.block}) G={G.mean():+.0f} Tinter={row_fair['T_inter']:.4f} "
                 f"lam={pid_stats.get('lambda_fair', 0.0):.3f} Tintra={row_intra['T_intra']:.4f} "
-                f"lamI={row_intra['lambda_intra']:.3f} viol={row['risk_events']} "
+                f"lamI={row_intra['lambda_intra']:.3f} viol={row['risk_events']} rlr={row['veh_red_runs']} "
                 f"tel={row['teleported_total']:.0f} H={ppo_stats['entropy']:.3f} t={elapsed:.0f}s",
                 flush=True,
             )

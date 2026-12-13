@@ -148,6 +148,16 @@ VIOL_NU_W = float(os.environ.get("FAIR_TSC_VIOL_NU_W", _nu))         # code: k_w
 VIOL_BETA_F = float(os.environ.get("FAIR_TSC_VIOL_BETA_F", _beta))
 # Violations are generated in training and evaluation (change list 1.17).
 VIOLATIONS_ENABLED = _env_bool("FAIR_TSC_VIOLATIONS", "1")
+# Vehicle red-light running (12-13), counted next to the pedestrian violations.
+# A share VEH_RLR_SHARE of drivers (fixed per vehicle id and omega seed) do not
+# stop for yellow and still enter during the first tau s of red, tau ~ Exp(mean
+# VEH_RLR_TAU_MEAN) capped at VEH_RLR_TAU_MAX.  Bonneson et al. (TTI 4027-2,
+# 2002; TRR 1865, 2004): mean entry 0.7 s after the end of yellow, about 80 %
+# within 1.0 s; field average 4.1 red-light runners per 1000 vehicles.
+VEH_RLR = _env_bool("FAIR_TSC_VEH_RLR", "0")
+VEH_RLR_SHARE = float(os.environ.get("FAIR_TSC_VEH_RLR_SHARE", "0.05"))
+VEH_RLR_TAU_MEAN = float(os.environ.get("FAIR_TSC_VEH_RLR_TAU_MEAN", "0.7"))
+VEH_RLR_TAU_MAX = float(os.environ.get("FAIR_TSC_VEH_RLR_TAU_MAX", "3.0"))
 
 
 # ── Fairness and PID (paper Table params) ────────────────────────────
