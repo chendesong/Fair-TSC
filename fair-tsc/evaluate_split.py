@@ -173,8 +173,9 @@ def evaluate(
                               C.INTRA_BASIS, C.PSI_OCC)
             t_intra = np.asarray([phase_intra(pv[i], C.THEIL_EPS, C.INTRA_METRIC) for i in range(len(env.agent_ids))])
             # mean queue per phase in persons (vehicles x psi_occ), network mean over intersections
-            pq = phase_values(m["phase_wait_sum"].sum(axis=0), m["phase_wait_cnt"].sum(axis=0),
-                              "queue", C.PSI_OCC).mean(axis=0) / float(env.num_seconds)
+            pqi = phase_values(m["phase_wait_sum"].sum(axis=0), m["phase_wait_cnt"].sum(axis=0),
+                               "queue", C.PSI_OCC) / float(env.num_seconds)                  # [N, 3]
+            pq = pqi.mean(axis=0)
             hours = env.num_seconds / 3600.0
             departed = rec.sim_metrics.get("departed_total", 0.0)
             arrived = rec.sim_metrics.get("arrived_total", 0.0)
@@ -237,6 +238,7 @@ def evaluate(
                     "wait_ns_s": float(pw[i, 0]),
                     "wait_ew_s": float(pw[i, 1]),
                     "wait_ped_s": float(pw[i, 2]),
+                    "queue_ns": float(pqi[i, 0]), "queue_ew": float(pqi[i, 1]), "queue_ped": float(pqi[i, 2]),
                     "forced_advances": rec.control_counters[a]["forced_advances"],
                     "ignored_requests": rec.control_counters[a]["ignored_requests"],
                     **phase[a],
