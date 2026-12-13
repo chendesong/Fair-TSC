@@ -148,6 +148,17 @@ VIOL_NU_W = float(os.environ.get("FAIR_TSC_VIOL_NU_W", _nu))         # code: k_w
 VIOL_BETA_F = float(os.environ.get("FAIR_TSC_VIOL_BETA_F", _beta))
 # Violations are generated in training and evaluation (change list 1.17).
 VIOLATIONS_ENABLED = _env_bool("FAIR_TSC_VIOLATIONS", "1")
+# How a pedestrian red-light crossing acts on vehicles (12-13):
+#   idm : the lead vehicle of every conflicting lane yields (IDM) for yield_duration_s (before 12-13)
+#   prob: only with probability VIOL_CONFLICT_P (share of violators taking a partial gap); else no effect
+#   tta : only on lanes whose lead vehicle reaches the stop line within VIOL_CROSS_LANE_S
+#         (time to walk across one lane); otherwise the pedestrian used a gap
+#   none: no effect on vehicles (violations only counted; charged in the evaluation)
+VIOL_VEH_EFFECT = os.environ.get("FAIR_TSC_VIOL_VEH_EFFECT", "idm").lower()
+if VIOL_VEH_EFFECT not in {"idm", "prob", "tta", "none"}:
+    raise ValueError("FAIR_TSC_VIOL_VEH_EFFECT must be idm, prob, tta or none")
+VIOL_CONFLICT_P = float(os.environ.get("FAIR_TSC_VIOL_CONFLICT_P", "0.2"))
+VIOL_CROSS_LANE_S = float(os.environ.get("FAIR_TSC_VIOL_CROSS_LANE_S", "2.7"))   # 3.5 m lane / 1.3 m/s
 # Vehicle red-light running (12-13), counted next to the pedestrian violations.
 # A share VEH_RLR_SHARE of drivers (fixed per vehicle id and omega seed) do not
 # stop for yellow and still enter during the first tau s of red, tau ~ Exp(mean

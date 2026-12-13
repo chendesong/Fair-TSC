@@ -78,6 +78,7 @@ class RiskEventInjector:
         self._conflict_lane_cache: Dict[Tuple[str, str], List[str]] = {}
         self.num_events = 0
         self.num_vehicle_slowdowns = 0
+        self.num_conflicts = 0                # events that act on at least one vehicle lane
         self.active: List[Dict] = []          # active yielding constraints
         self.max_yield_decel = 0.0
         # measured conflicting flow: (ts, crossing) -> vehicles this interval
@@ -121,7 +122,9 @@ class RiskEventInjector:
                 if not triggered:
                     continue
 
-                lanes = self._conflict_lanes_for_crossing(ts, crossing_id)
+                lanes = self._effective_conflict_lanes(ts, crossing_id, step_key)
+                if lanes:
+                    self.num_conflicts += 1
                 event = {
                     "time": now,
                     "agent_id": agent_id,
@@ -146,6 +149,38 @@ class RiskEventInjector:
                     )
         # the constraint acts from the event time on
         self._apply_constraints(now)
+
+    def _effective_conflict_lanes(self, ts, crossing_id: str, step_key: int) -> List[str]:
+        """Conflicting lanes whose lead vehicle has to yield (C.VIOL_VEH_EFFECT)."""
+        mode = C.VIOL_VEH_EFFECT
+        if mode == "none":
+            return []
+        lanes = self._conflict_lanes_for_crossing(ts, crossing_id)
+        if mode == "prob":
+            u = self._common_uniform(step_key, f"{crossing_id}|conflict")
+            return lanes if u < float(C.VIOL_CONFLICT_P) else []
+        if mode == "tta":
+            return [lane for lane in lanes if self._lead_time_to_stop_line(ts, lane) < float(C.VIOL_CROSS_LANE_S)]
+        return lanes
+
+    @staticmethod
+    def _lead_time_to_stop_line(ts, lane: str) -> float:
+        """Time the lead (moving) vehicle of an incoming lane needs to reach the stop line; inf if none."""
+        sumo = ts.sumo
+        try:
+            vehicle_ids = list(sumo.lane.getLastStepVehicleIDs(lane))
+            lane_len = float(ts.lanes_length.get(lane, sumo.lane.getLength(lane)))
+        except Exception:
+            return math.inf
+        best = math.inf
+        lead_pos = -1.0
+        for vid in vehicle_ids:
+            pos = float(sumo.vehicle.getLanePosition(vid))
+            if pos > lead_pos:
+                lead_pos = pos
+                v = float(sumo.vehicle.getSpeed(vid))
+                best = (lane_len - pos) / v if v > 0.1 else math.inf
+        return best
 
     def _per_person_step_probability(self, ts, wait_time: float, flow: float) -> float:
         """Convert the Cox-Weibull cumulative hazard into a one-step risk."""
@@ -442,6 +477,7 @@ class RiskEventInjector:
         return {
             "risk_events": int(self.num_events),
             "risk_vehicle_slowdowns": int(self.num_vehicle_slowdowns),
+            "risk_conflicts": int(self.num_conflicts),
             "risk_events_per_hour": float(self.num_events) * 3600.0 / max(self.horizon_seconds, 1.0),
             "risk_max_yield_decel": float(self.max_yield_decel),
             "risk_mean_flow_veh_min": (

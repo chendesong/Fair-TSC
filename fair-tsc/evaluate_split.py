@@ -207,6 +207,7 @@ def evaluate(
                 "veh_red_runs_per_1000": float(rec.risk_summary.get("veh_red_runs_per_1000_entries", 0.0)),
                 "violations_per_hour": float(viol.sum()) / hours,
                 "violation_vehicle_slowdowns": rec.risk_summary.get("risk_vehicle_slowdowns", 0),
+                "violation_conflicts": rec.risk_summary.get("risk_conflicts", 0),
                 "T_inter": theil_t_index(gaps, eps=C.THEIL_EPS) if gaps is not None else float("nan"),
                 "gap_max": float(gaps.max()) if gaps is not None else float("nan"),
                 "gap_mean": float(gaps.mean()) if gaps is not None else float("nan"),
