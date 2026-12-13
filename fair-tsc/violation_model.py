@@ -480,6 +480,7 @@ class VehicleRedRunning:
         self.num_aggressive = 0
         self.num_entries = 0          # vehicle entries into signal-controlled movements (denominator)
         self._on_via: Dict[Tuple[str, int], set] = {}
+        self._types: set = set()
         self.events: List[Dict] = []
         sumo_env = env._walk_to_sumo_env()
         self.sumo = sumo_env.sumo
@@ -508,8 +509,18 @@ class VehicleRedRunning:
         if self._uniform(vid, "rlr") >= self.share:
             return
         tau = min(self.tau_max, -self.tau_mean * math.log(self._uniform(vid, "tau")))
-        self.sumo.vehicle.setParameter(vid, "junctionModel.jmDriveAfterYellowTime", "3600")
-        self.sumo.vehicle.setParameter(vid, "junctionModel.jmDriveAfterRedTime", f"{tau:.3f}")
+        # junction-model parameters can only be set on a vehicle type: one copy
+        # of the driver's type per 0.1 s bin of tau
+        base = self.sumo.vehicle.getTypeID(vid)
+        k = max(1, int(round(tau * 10)))
+        new = f"{base}__rlr{k:02d}"
+        if new not in self._types:
+            if new not in self.sumo.vehicletype.getIDList():
+                self.sumo.vehicletype.copy(base, new)
+                self.sumo.vehicletype.setParameter(new, "junctionModel.jmDriveAfterYellowTime", "3600")
+                self.sumo.vehicletype.setParameter(new, "junctionModel.jmDriveAfterRedTime", f"{k / 10:.1f}")
+            self._types.add(new)
+        self.sumo.vehicle.setType(vid, new)
         self.num_aggressive += 1
 
     def step_second(self) -> None:
