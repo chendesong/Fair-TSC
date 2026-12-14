@@ -47,6 +47,7 @@ from fairness import (
     minimax_credit,
     jain_credit,
     sufficiency_credit,
+    onesided_sacrifice_credit,
     per_agent_theil_credit,
     normalize_advantages,
     sacrifice_theil_credit,
@@ -72,6 +73,7 @@ def method_name(kind: str) -> str:
         "proportional": "propfair",
         "jain": "jain",
         "wait_sq": "waitsq",
+        "sacrifice_onesided": "sacone",
     }[C.FAIRNESS_TYPE]
     if C.FAIRNESS_TYPE in {"sacrifice_theil", "minimax"}:
         if C.LAMBDA_MODE == "fixed":
@@ -94,7 +96,7 @@ def method_name(kind: str) -> str:
 def check_settings(kind: str) -> None:
     if kind == "ippo":
         return
-    if C.FAIRNESS_TYPE == "sacrifice_theil" and not C.NC_DIR:
+    if C.FAIRNESS_TYPE in {"sacrifice_theil", "sacrifice_onesided"} and not C.NC_DIR:
         raise ValueError("Fair-TSC needs FAIR_TSC_NC_DIR (NC records from record_nc_reference.py)")
     if C.FAIRNESS_TYPE == "sacrifice_theil" and not C.T_REF > 0:
         raise ValueError("FAIR_TSC_T_REF must be > 0 (1 = raw T_inter)")
@@ -180,10 +182,10 @@ def train(kind: str = "marl") -> str:
     nc = None
     if C.NC_DIR and kind != "ippo":
         nc = NCReference(C.NC_DIR, env.agent_ids, n_step)
-        if fair_type == "sacrifice_theil":
+        if fair_type in {"sacrifice_theil", "sacrifice_onesided"}:
             nc.require(sampler.pool)   # common random numbers: every train omega
     pid = None
-    if fair_type in {"sacrifice_theil", "minimax", "sufficiency", "jain"} and C.LAMBDA_MODE == "pid":
+    if fair_type in {"sacrifice_theil", "minimax", "sufficiency", "jain", "sacrifice_onesided"} and C.LAMBDA_MODE == "pid":
         pid = PIDFairnessController(
             target=C.MINIMAX_C_TARGET if fair_type == "minimax" else C.FAIR_C_TARGET,
             kp=C.PID_KP,
@@ -309,6 +311,10 @@ def train(kind: str = "marl") -> str:
                 # T_ref = 1 by default (raw T_inter); optional MAPPO-relative scale
                 fair = {"cost": theil["cost"] / C.T_REF, "gamma_t": theil["gamma_t"] / C.T_REF,
                         "agent_cost": per_agent_theil_credit(gaps, C.THEIL_EPS) / C.T_REF}
+            elif fair_type == "sacrifice_onesided":
+                fair = onesided_sacrifice_credit(nc.rewards(omega.omega_id), rec.raw_rewards, C.STEPS_PER_CYCLE)
+                fair["cost"] = fair["cost"] / C.COST_REF
+                fair["gamma_t"] = fair["gamma_t"] / C.COST_REF
             elif fair_type == "minimax":
                 fair = minimax_credit(-rec.raw_rewards, C.STEPS_PER_CYCLE)
                 fair["cost"] = fair["cost"] / C.COST_REF

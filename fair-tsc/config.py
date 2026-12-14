@@ -58,7 +58,8 @@ FAIRNESS_TYPE = os.environ.get("FAIR_TSC_FAIRNESS_TYPE", "sacrifice_theil").lowe
 #   jain            : equal outcome, cost = 1 - Jain index of the intersections' mean person queue, PID
 #   wait_sq         : individual waits (first come first served proxy), reward term
 #                     -WAIT_SQ_SIGMA * sum over waiting vehicles and pedestrians of (wait / WAIT_SQ_REF)^2
-_FAIRNESS_TYPES = {"none", "sacrifice_theil", "abs_queue", "minimax", "sufficiency", "proportional", "jain", "wait_sq"}
+_FAIRNESS_TYPES = {"none", "sacrifice_theil", "abs_queue", "minimax", "sufficiency", "proportional", "jain", "wait_sq",
+                   "sacrifice_onesided"}
 if FAIRNESS_TYPE not in _FAIRNESS_TYPES:
     raise ValueError(f"FAIR_TSC_FAIRNESS_TYPE must be one of: {sorted(_FAIRNESS_TYPES)}")
 # sufficiency (12-14): waiting above a line is the cost, per intersection and step
@@ -71,6 +72,9 @@ SUFF_VEH_LINE = float(os.environ.get("FAIR_TSC_SUFF_VEH_LINE", "90.0"))
 # minimax / sufficiency cost and credit are divided by COST_REF (pure MAPPO's value of the same cost),
 # so the target is a fraction of MAPPO (for minimax: FAIR_TSC_MINIMAX_C_TARGET).
 COST_REF = float(os.environ.get("FAIR_TSC_COST_REF", "1.0"))
+# sacrifice_onesided (12-14): only intersections that are worse off than under pi_NC count,
+#   cost = mean_i [G_i^NC - G_i]_+ / |G_i^NC|  (relative loss; intersections that gain contribute 0),
+#   divided by COST_REF (pure MAPPO's value), <= FAIR_TSC_C_TARGET; temporal credit shared by all agents.
 # Sufficiency as a second constraint next to another FAIRNESS_TYPE (12-14, e.g. sacrifice_theil between
 # intersections + sufficiency within each intersection): own PID multiplier, per-intersection credit,
 # cost / SUFF_COST_REF <= SUFF_C_TARGET.

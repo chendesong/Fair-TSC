@@ -117,6 +117,26 @@ def sacrifice_theil_credit(
     return out
 
 
+def onesided_sacrifice_credit(rewards_nc_tn: np.ndarray, rewards_tn: np.ndarray,
+                              steps_per_cycle: int) -> Dict[str, np.ndarray]:
+    """One-sided sacrifice (12-14): cost = mean_i [G_i^NC - G_i]_+ / |G_i^NC|, the relative loss of the
+    intersections that are worse off than under pi_NC; gains are not counted.  Prefix (temporal) credit."""
+    nc = np.asarray(rewards_nc_tn, dtype=np.float64)
+    mr = np.asarray(rewards_tn, dtype=np.float64)
+    if nc.shape != mr.shape:
+        raise ValueError(f"NC record shape {nc.shape} != rollout shape {mr.shape}")
+    n_step = nc.shape[0]
+    denom = np.maximum(np.abs(nc.sum(axis=0)) / n_step, 1e-6)       # mean |r_i^NC| per step
+
+    def cost(prefix_sum: np.ndarray, n_m: int) -> float:
+        return float(np.mean(np.maximum(prefix_sum, 0.0) / (n_step * denom)))
+
+    out = _prefix_credit(nc - mr, steps_per_cycle, cost)
+    loss = np.maximum(nc.sum(axis=0) - mr.sum(axis=0), 0.0) / (n_step * denom)
+    out.update({"cost": out["episode_cost"], "rel_loss": loss})
+    return out
+
+
 def minimax_credit(queue_tn: np.ndarray, steps_per_cycle: int) -> Dict[str, np.ndarray]:
     """Minimax cost max_i mean_t queue_i(t) and its prefix (temporal) credit."""
     q = np.asarray(queue_tn, dtype=np.float64)
