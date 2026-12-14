@@ -71,6 +71,12 @@ SUFF_VEH_LINE = float(os.environ.get("FAIR_TSC_SUFF_VEH_LINE", "90.0"))
 # minimax / sufficiency cost and credit are divided by COST_REF (pure MAPPO's value of the same cost),
 # so the target is a fraction of MAPPO (for minimax: FAIR_TSC_MINIMAX_C_TARGET).
 COST_REF = float(os.environ.get("FAIR_TSC_COST_REF", "1.0"))
+# Sufficiency as a second constraint next to another FAIRNESS_TYPE (12-14, e.g. sacrifice_theil between
+# intersections + sufficiency within each intersection): own PID multiplier, per-intersection credit,
+# cost / SUFF_COST_REF <= SUFF_C_TARGET.
+SUFF_EXTRA = os.environ.get("FAIR_TSC_SUFF_EXTRA", "0") == "1"
+SUFF_COST_REF = float(os.environ.get("FAIR_TSC_SUFF_COST_REF", "1.0"))
+SUFF_C_TARGET = float(os.environ.get("FAIR_TSC_SUFF_C_TARGET", "0.74"))
 # CREDIT: temporal = Gamma(t) (paper Eq. fair_step), same for every agent;
 # none = charge the whole episode cost to every step (A - lambda * C_fair);
 # per_agent = each intersection's positive Theil term [(x_i/mu) ln(x_i/mu)]_+,

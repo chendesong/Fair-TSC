@@ -80,6 +80,8 @@ def method_name(kind: str) -> str:
             base += "_nocredit"
         elif C.CREDIT == "per_agent":
             base += "_agentcredit"
+    if C.SUFF_EXTRA and C.FAIRNESS_TYPE not in {"none", "sufficiency"}:
+        base += "_suff"
     if C.INTRA_FAIR:
         base = "intra" if C.FAIRNESS_TYPE == "none" else base + "_intra"
         if C.INTRA_METRIC != "theil":
@@ -192,6 +194,14 @@ def train(kind: str = "marl") -> str:
             ema_beta=C.PID_EMA_BETA,
         )
     abs_sigma = C.ABS_QUEUE_SIGMA if fair_type == "abs_queue" else None
+    use_suff2 = C.SUFF_EXTRA and fair_type not in {"none", "sufficiency"}
+    pid_suff = None
+    if use_suff2:
+        pid_suff = PIDFairnessController(
+            target=C.SUFF_C_TARGET, kp=C.PID_KP, ki=C.PID_KI, kd=C.PID_KD, lambda_max=C.PID_LAMBDA_MAX,
+            integral_max=C.PID_INTEGRAL_MAX, ema_beta=C.PID_EMA_BETA,
+        )
+    suff_extra = lambda: None if pid_suff is None else {"pid_suff": pid_suff.state_dict()}
     measure_intra = kind != "ippo"          # T_intra is logged for every MAPPO-family run
     use_intra = measure_intra and C.INTRA_FAIR
     pid_intra = None
@@ -238,7 +248,7 @@ def train(kind: str = "marl") -> str:
         "return_mean", "return_min", "return_max", "train_reward_mean",
         "T_inter", "gap_mean", "gap_max", "fair_cost", "gamma_mean", "gamma_min", "gamma_max",
         "lambda_fair", "C_fair_ema", "pid_error", "pid_integral", "pid_derivative",
-        "T_intra", "intra_max", "lambda_intra", "C_intra_ema",
+        "T_intra", "intra_max", "lambda_intra", "C_intra_ema", "suff_cost", "lambda_suff",
         "wait_ns", "wait_ew", "wait_ped",
         "risk_events", "veh_red_runs", "risk_vehicle_slowdowns", "teleported_total", "departed_total", "arrived_total",
         "forced_advances", "ignored_requests",
@@ -273,7 +283,7 @@ def train(kind: str = "marl") -> str:
                 abs_queue_sigma=abs_sigma, phase_wait=measure_intra,
                 log_reward=(fair_type == "proportional"),
                 wait_sq_sigma=C.WAIT_SQ_SIGMA if fair_type == "wait_sq" else None,
-                measure="detailed" if fair_type == "sufficiency" else "none",
+                measure="detailed" if (fair_type == "sufficiency" or use_suff2) else "none",
             )
             if rec.n_steps != n_step:
                 raise RuntimeError(f"episode had {rec.n_steps} steps, expected {n_step}")
@@ -328,6 +338,17 @@ def train(kind: str = "marl") -> str:
                 row_fair.update({"fair_cost": fair["cost"], "gamma_mean": float(credit.mean()),
                                  "gamma_min": float(credit.min()), "gamma_max": float(credit.max())})
 
+            # ── optional second constraint: sufficiency within each intersection ──
+            row_suff = {"suff_cost": np.nan, "lambda_suff": np.nan}
+            if use_suff2:
+                s2 = sufficiency_credit(rec.measures["ped_wait_max"], rec.measures["veh_wait_max"],
+                                        C.STEPS_PER_CYCLE, C.SUFF_PED_LINE, C.SUFF_VEH_LINE)
+                cost2 = s2["cost"] / C.SUFF_COST_REF
+                pid_suff.update(cost2)
+                apply_fair_credit(buffer, np.asarray(s2["gamma_tn"], dtype=np.float32) / C.SUFF_COST_REF,
+                                  pid_suff.lambda_value)
+                row_suff = {"suff_cost": cost2, "lambda_suff": pid_suff.lambda_value}
+
             # ── intra-intersection cost and per-intersection credit ──
             row_intra = {"T_intra": np.nan, "intra_max": np.nan, "lambda_intra": np.nan, "C_intra_ema": np.nan,
                          "wait_ns": np.nan, "wait_ew": np.nan, "wait_ped": np.nan}
@@ -360,6 +381,7 @@ def train(kind: str = "marl") -> str:
                 "train_reward_mean": float(rec.train_rewards.sum(axis=0).mean()),
                 **row_fair,
                 **row_intra,
+                **row_suff,
                 **{k: pid_stats.get(k, np.nan) for k in ("lambda_fair", "C_fair_ema", "pid_error",
                                                           "pid_integral", "pid_derivative")},
                 "risk_events": rec.risk_summary.get("risk_events", 0),
@@ -384,14 +406,14 @@ def train(kind: str = "marl") -> str:
                 f"[{name}] ep={episode:4d} step={global_step:7d}/{C.TOTAL_STEPS} omega={omega.omega_id:3d}"
                 f"({omega.block}) G={G.mean():+.0f} Tinter={row_fair['T_inter']:.4f} "
                 f"lam={pid_stats.get('lambda_fair', 0.0):.3f} Tintra={row_intra['T_intra']:.4f} "
-                f"lamI={row_intra['lambda_intra']:.3f} viol={row['risk_events']} rlr={row['veh_red_runs']} "
+                f"lamI={row_intra['lambda_intra']:.3f} suff={row_suff['suff_cost']:.3f} lamS={row_suff['lambda_suff']:.3f} viol={row['risk_events']} rlr={row['veh_red_runs']} "
                 f"tel={row['teleported_total']:.0f} H={ppo_stats['entropy']:.3f} t={elapsed:.0f}s",
                 flush=True,
             )
 
             if episode % C.SAVE_CKPT_EVERY_N == 0:
                 save_checkpoint(os.path.join(ckpt_dir, f"ep_{episode:04d}.pt"), kind, actor, critic, env,
-                                episode, global_step, pid, pid_intra=pid_intra)
+                                episode, global_step, pid, pid_intra=pid_intra, extra=suff_extra())
 
             if conv_w is not None and episode % C.CONV_EVAL_EVERY_N == 0:
                 actor.eval()
@@ -405,9 +427,9 @@ def train(kind: str = "marl") -> str:
                 conv_f.flush()
                 actor.train()
                 save_checkpoint(os.path.join(ckpt_dir, f"conv_ep_{episode:04d}.pt"), kind, actor, critic, env,
-                                episode, global_step, pid, pid_intra=pid_intra)
+                                episode, global_step, pid, pid_intra=pid_intra, extra=suff_extra())
 
-        save_checkpoint(os.path.join(ckpt_dir, "final.pt"), kind, actor, critic, env, episode, global_step, pid, pid_intra=pid_intra)
+        save_checkpoint(os.path.join(ckpt_dir, "final.pt"), kind, actor, critic, env, episode, global_step, pid, pid_intra=pid_intra, extra=suff_extra())
     finally:
         run_cfg.update({
             "end_time": time.strftime("%Y-%m-%d %H:%M:%S"),
