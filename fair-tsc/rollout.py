@@ -8,6 +8,8 @@ the same data.
 
 from __future__ import annotations
 
+import copy
+
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
@@ -38,6 +40,7 @@ class EpisodeRecord:
     control_counters: Dict[str, Dict[str, int]] = field(default_factory=dict)
     sim_metrics: Dict[str, float] = field(default_factory=dict)
     final_obs: Optional[Dict[str, np.ndarray]] = None
+    clear: Dict[str, float] = field(default_factory=dict)   # whole run incl. clearing phase (evaluation only)
 
 
 def _critic_batch(env, obs, critic_input: str, device):
@@ -67,6 +70,7 @@ def run_episode(
     wait_sq_sigma: Optional[float] = None,
     measure: str = "none",
     phase_wait: bool = False,
+    stop_when_empty_after: Optional[int] = None,
 ) -> EpisodeRecord:
     """Run one full episode of ``actor`` on ``omega``.
 
@@ -82,6 +86,9 @@ def run_episode(
                lanes l and crosswalks z (abs_queue fairness type only).
     log_reward : proportional fairness, training reward becomes
                -REWARD_SCALE * log(1 + person queue_i) (raw rewards unchanged).
+    stop_when_empty_after : evaluation with a clearing phase; after this many steps the episode ends
+               as soon as no vehicle or pedestrian from the window is left; pedestrians
+               who appear later are removed (vehicle demand must already stop in the route file).
     wait_sq_sigma : individual waits, training reward becomes R_i - sigma * sum over the waiting
                vehicles and pedestrians of intersection i of (wait / WAIT_SQ_REF)^2.
     """
@@ -101,6 +108,8 @@ def run_episode(
     idx_b = torch.arange(env.num_agents, device=device)
     done = False
     n = 0
+    keep_persons = None
+    window = None
     while not done:
         local_b = torch.from_numpy(np.stack([obs[a] for a in env.agent_ids])).to(device)
         with torch.no_grad():
@@ -110,6 +119,15 @@ def run_episode(
                 value = critic(critic_b, idx_b)
         action_dict = {a: int(action[i].item()) for i, a in enumerate(env.agent_ids)}
         next_obs, _scaled, _cp, _cs, done, _info = env.step(action_dict)
+        if stop_when_empty_after is not None and n + 1 == stop_when_empty_after:
+            # end of the control window: freeze the window statistics (same point as an episode without clearing)
+            window = {
+                "risk_summary": dict(injector.summary()) if injector is not None else None,
+                "risk_per_agent": dict(injector.events_per_agent()) if injector is not None else None,
+                "rlr_summary": dict(rlr.summary()) if rlr is not None else None,
+                "rlr_per_agent": dict(rlr.events_per_agent()) if rlr is not None else None,
+                "sim_metrics": dict(env.get_simulation_progress_metrics()),
+            }
         if injector is not None and not done:
             injector.apply()
 
@@ -143,6 +161,21 @@ def run_episode(
         if next_obs:
             obs = next_obs
         n += 1
+        if window is not None and "cycle_logs" not in window:
+            window["cycle_logs"] = copy.deepcopy(env.cycle_logs())
+            window["control_counters"] = copy.deepcopy(env.control_counters())
+        if stop_when_empty_after is not None and n >= stop_when_empty_after and not done:
+            # clearing phase: pedestrians who appear after the window are taken out at once (pedestrian
+            # flows cannot be cut in the route file without shifting earlier departures)
+            sim = env.sumo_env.sumo
+            present = set(sim.person.getIDList())
+            if keep_persons is None:
+                keep_persons = present
+            for pid in present - keep_persons:
+                sim.person.remove(pid)
+            keep_persons &= present
+            if not keep_persons and sim.vehicle.getIDCount() == 0 and not sim.simulation.getPendingVehicles():
+                break
 
     rec = EpisodeRecord(
         omega_id=int(omega.omega_id),
@@ -164,6 +197,23 @@ def run_episode(
     if rlr is not None:
         rec.risk_summary.update(rlr.summary())
         rec.veh_rlr_per_agent = rlr.events_per_agent()
+    if window is not None:
+        rec.clear = {
+            "violations": float(rec.risk_summary.get("risk_events", 0)),
+            "violators": float(rec.risk_summary.get("risk_violators", 0)),
+            "veh_red_runs": float(sum(rec.veh_rlr_per_agent.values())),
+            "arrived": float(rec.sim_metrics.get("arrived_total", 0.0)),
+            "veh_left": float(rec.sim_metrics.get("active_vehicles_end", 0.0)) + float(rec.sim_metrics.get("pending_vehicles_end", 0.0)),
+        }
+        if window["risk_summary"] is not None:
+            rec.risk_summary = window["risk_summary"]
+            rec.risk_events_per_agent = window["risk_per_agent"]
+        if window["rlr_summary"] is not None:
+            rec.risk_summary.update(window["rlr_summary"])
+            rec.veh_rlr_per_agent = window["rlr_per_agent"]
+        rec.sim_metrics = window["sim_metrics"]
+        rec.cycle_logs = window["cycle_logs"]
+        rec.control_counters = window["control_counters"]
     return rec
 
 

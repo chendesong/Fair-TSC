@@ -29,6 +29,8 @@ import argparse
 import csv
 import json
 import os
+import dataclasses
+import re
 import time
 import xml.etree.ElementTree as ET
 from typing import Dict, List, Optional
@@ -66,9 +68,9 @@ def load_actor(ckpt_path: str, env, device):
     return actor, ckpt
 
 
-def parse_tripinfo(path: str) -> Dict[str, float]:
+def parse_tripinfo(path: str, ped_cutoff: Optional[float] = None) -> Dict[str, float]:
     """Vehicle and pedestrian waiting times from SUMO tripinfo output."""
-    veh_wait, veh_unfinished, ped_wait = [], 0, []
+    veh_wait, veh_unfinished, ped_wait, veh_loss, veh_dur = [], 0, [], [], []
     if path and os.path.exists(path) and os.path.getsize(path) > 0:
         for _ev, elem in ET.iterparse(path, events=("end",)):
             if elem.tag == "tripinfo":
@@ -76,6 +78,8 @@ def parse_tripinfo(path: str) -> Dict[str, float]:
                     elem.clear()
                     continue
                 veh_wait.append(float(elem.attrib.get("waitingTime", 0.0)))
+                veh_loss.append(float(elem.attrib.get("timeLoss", 0.0)))
+                veh_dur.append(float(elem.attrib.get("duration", 0.0)))
                 if elem.attrib.get("arrival", "") in ("-1", "-1.00"):
                     veh_unfinished += 1
                 elem.clear()
@@ -83,15 +87,36 @@ def parse_tripinfo(path: str) -> Dict[str, float]:
                 # walk waitingTime does not include waiting at signals, so
                 # only the number of departed pedestrians is used here;
                 # write-unfinished also lists never-departed persons (depart<0)
-                if float(elem.attrib.get("depart", -1) or -1) >= 0:
+                dep = float(elem.attrib.get("depart", -1) or -1)
+                if dep >= 0 and (ped_cutoff is None or dep < ped_cutoff):   # later ones are removed in the clearing phase
                     ped_wait.append(1)
                 elem.clear()
     return {
         "veh_trips": len(veh_wait),
         "veh_unfinished_in_tripinfo": veh_unfinished,
         "veh_wait_mean_s": float(np.mean(veh_wait)) if veh_wait else float("nan"),
+        "veh_time_loss_mean_s": float(np.mean(veh_loss)) if veh_loss else float("nan"),
+        "veh_duration_mean_s": float(np.mean(veh_dur)) if veh_dur else float("nan"),
         "ped_trips": len(ped_wait),
     }
+
+
+def truncate_routes(src: str, dst: str, cutoff: float) -> None:
+    """Copy a route file without the vehicles that depart at or after ``cutoff``.  Pedestrian flows are
+    left as they are (changing their end shifts earlier departures); run_episode removes late pedestrians."""
+    out, skip = [], False
+    with open(src, encoding="utf-8") as f:
+        for line in f:
+            if skip:
+                skip = "</vehicle>" not in line
+                continue
+            m = re.search(r'<vehicle [^>]*depart="([0-9.]+)"', line)
+            if m and float(m.group(1)) >= cutoff:
+                skip = "/>" not in line and "</vehicle>" not in line
+                continue
+            out.append(line)
+    with open(dst, "w", encoding="utf-8", newline="\n") as f:
+        f.writelines(out)
 
 
 def evaluate(
@@ -106,7 +131,11 @@ def evaluate(
     deterministic: bool = C.EVAL_DETERMINISTIC,
     omega_ids: Optional[List[int]] = None,
     keep_tripinfo: bool = False,
+    drain_max: int = 0,
 ) -> str:
+    """drain_max > 0: demand stops at the end of the control window and the policy keeps running until the
+    network is empty (at most drain_max more seconds).  The control-window columns are the same as without it;
+    the tripinfo means, ped_wait_mean_s and the *_clear / *_total_s columns cover every trip to its end."""
     device = torch.device("cpu")
     manifest = load_manifest()
     omegas = omegas_for(split, manifest)
@@ -120,7 +149,20 @@ def evaluate(
     os.makedirs(step_dir, exist_ok=True)
     os.makedirs(trip_dir, exist_ok=True)
 
-    env = FairTSCEnv(net_file=C.NET_FILE, route_file=omegas[0].route_file)
+    n_win = C.STEPS_PER_EPISODE
+    win_seconds = float(C.NUM_SECONDS)
+    if drain_max > 0:
+        route_dir = os.path.join(out_dir, "routes_cut")
+        os.makedirs(route_dir, exist_ok=True)
+        cut = []
+        for o in omegas:
+            dst = os.path.join(route_dir, f"omega_{o.omega_id:03d}.rou.xml")
+            truncate_routes(o.route_file, dst, float(C.WARMUP_SECONDS) + win_seconds)
+            cut.append(dataclasses.replace(o, route_file=dst))
+        omegas = cut
+        env = FairTSCEnv(net_file=C.NET_FILE, route_file=omegas[0].route_file, num_seconds=C.NUM_SECONDS + int(drain_max))
+    else:
+        env = FairTSCEnv(net_file=C.NET_FILE, route_file=omegas[0].route_file)
     actor, meta = load_actor(ckpt, env, device)
     method = method or meta.get("method", "policy")
     if train_seed is None:
@@ -140,17 +182,21 @@ def evaluate(
             env.set_additional_sumo_cmd(
                 f"--tripinfo-output {trip_path} --tripinfo-output.write-unfinished true"
             )
-            rec = run_episode(env, actor, o, device, deterministic=deterministic, measure="detailed")
+            rec = run_episode(env, actor, o, device, deterministic=deterministic, measure="detailed",
+                              stop_when_empty_after=n_win if drain_max > 0 else None)
             env.close()   # flushes tripinfo; env is rebuilt on the next reset
-            trip = parse_tripinfo(trip_path)
+            trip = parse_tripinfo(trip_path, float(C.WARMUP_SECONDS) + win_seconds if drain_max > 0 else None)
             if not keep_tripinfo:
                 try:
                     os.remove(trip_path)
                 except OSError:
                     pass
 
-            R = rec.raw_rewards                               # [T, N]
-            m = rec.measures
+            R_all = rec.raw_rewards                           # [T_all, N], window + clearing phase
+            m_all = rec.measures
+            R = R_all[:n_win]                                 # control window
+            m = {k: v[:n_win] for k, v in m_all.items()}
+            left = float(rec.clear.get("veh_left", 0.0))
             person_q = -R                                     # psi*veh + ped queue
             G = R.sum(axis=0)
             viol = np.asarray([rec.risk_events_per_agent.get(a, 0) for a in env.agent_ids], dtype=np.float64)
@@ -166,6 +212,8 @@ def evaluate(
             np.savez_compressed(
                 os.path.join(step_dir, f"omega_{o.omega_id:03d}.npz"),
                 raw_rewards=R, agent_ids=np.asarray(env.agent_ids), **m,
+                **({"raw_rewards_all": R_all, "ped_queue_all": m_all["ped_queue"], "veh_queue_all": m_all["veh_queue"]}
+                   if drain_max > 0 else {}),
             )
             phase = phase_duration_stats(rec.cycle_logs, env.agent_ids)
             pw = phase_mean_waits(m["phase_wait_sum"].sum(axis=0), m["phase_wait_cnt"].sum(axis=0))   # [N, 3]
@@ -174,9 +222,9 @@ def evaluate(
             t_intra = np.asarray([phase_intra(pv[i], C.THEIL_EPS, C.INTRA_METRIC) for i in range(len(env.agent_ids))])
             # mean queue per phase in persons (vehicles x psi_occ), network mean over intersections
             pqi = phase_values(m["phase_wait_sum"].sum(axis=0), m["phase_wait_cnt"].sum(axis=0),
-                               "queue", C.PSI_OCC) / float(env.num_seconds)                  # [N, 3]
+                               "queue", C.PSI_OCC) / win_seconds                  # [N, 3]
             pq = pqi.mean(axis=0)
-            hours = env.num_seconds / 3600.0
+            hours = win_seconds / 3600.0
             departed = rec.sim_metrics.get("departed_total", 0.0)
             arrived = rec.sim_metrics.get("arrived_total", 0.0)
             base = {
@@ -186,7 +234,7 @@ def evaluate(
             }
             ep = {
                 **base,
-                "n_steps": rec.n_steps,
+                "n_steps": n_win,
                 "network_return": float(G.sum()),
                 "person_queue_mean": float(person_q.sum(axis=1).mean()),
                 "person_queue_per_intersection_mean": float(person_q.mean()),
@@ -195,7 +243,7 @@ def evaluate(
                 **trip,
                 # pedestrian delay at crosswalks: sum_t ped_queue(t) * dt
                 # (queue sampled at every decision epoch), per departed pedestrian
-                "ped_wait_mean_s": float(m["ped_queue"].sum() * env.delta_time / trip["ped_trips"])
+                "ped_wait_mean_s": float(m_all["ped_queue"].sum() * env.delta_time / trip["ped_trips"])
                 if trip["ped_trips"] else float("nan"),
                 "completion_rate_departed": arrived / departed if departed > 0 else float("nan"),
                 "completion_rate_demand": arrived / o.n_vehicles if o.n_vehicles > 0 else float("nan"),
@@ -221,6 +269,21 @@ def evaluate(
                 "forced_advances": sum(c["forced_advances"] for c in rec.control_counters.values()),
                 "ignored_requests": sum(c["ignored_requests"] for c in rec.control_counters.values()),
             }
+            if drain_max > 0:
+                # clearing phase: everything that entered before the end of the window, followed to its end
+                ep.update({
+                    "clear_seconds": (rec.n_steps - n_win) * env.delta_time,
+                    "cleared": int(left == 0 and trip["veh_unfinished_in_tripinfo"] == 0),
+                    "veh_left_at_cap": left,
+                    "arrived_clear": rec.clear.get("arrived", float("nan")),
+                    "violations_clear": rec.clear.get("violations", float("nan")),
+                    "violators_clear": rec.clear.get("violators", float("nan")),
+                    "veh_red_runs_clear": rec.clear.get("veh_red_runs", float("nan")),
+                    "network_return_clear": float(R_all.sum()),
+                    "person_wait_total_s": float(-R_all.sum() * env.delta_time),
+                    "veh_wait_total_s": float(m_all["veh_queue"].sum() * env.delta_time),
+                    "ped_wait_total_s": float(m_all["ped_queue"].sum() * env.delta_time),
+                })
             ix_rows = []
             for i, a in enumerate(env.agent_ids):
                 ix_rows.append({
@@ -291,13 +354,15 @@ def parse_args():
     g.add_argument("--deterministic", dest="deterministic", action="store_true", default=C.EVAL_DETERMINISTIC)
     g.add_argument("--stochastic", dest="deterministic", action="store_false")
     p.add_argument("--keep-tripinfo", action="store_true")
+    p.add_argument("--drain-max", type=int, default=0,
+                   help="seconds; > 0: stop demand at the end of the window and run on until the network is empty")
     return p.parse_args()
 
 
 def main():
     a = parse_args()
     evaluate(a.ckpt, a.split, a.out_dir, method=a.method, train_seed=a.train_seed, nc_dir=a.nc_dir,
-             save_nc_dir=a.save_nc_dir, deterministic=a.deterministic, omega_ids=a.omega_ids,
+             save_nc_dir=a.save_nc_dir, deterministic=a.deterministic, omega_ids=a.omega_ids, drain_max=a.drain_max,
              keep_tripinfo=a.keep_tripinfo)
 
 
