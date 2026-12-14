@@ -55,10 +55,12 @@ SCENARIO_TAG = "4x4_nyc_real"
 #                     -sigma * sum_l q_l^2)
 #   minimax         : worst intersection, cost = max_i mean queue_i, PID
 FAIRNESS_TYPE = os.environ.get("FAIR_TSC_FAIRNESS_TYPE", "sacrifice_theil").lower()
-if FAIRNESS_TYPE not in {"none", "sacrifice_theil", "abs_queue", "minimax", "sufficiency", "proportional"}:
-    raise ValueError(
-        "FAIR_TSC_FAIRNESS_TYPE must be one of: none, sacrifice_theil, abs_queue, minimax, sufficiency, proportional"
-    )
+#   jain            : equal outcome, cost = 1 - Jain index of the intersections' mean person queue, PID
+#   wait_sq         : individual waits (first come first served proxy), reward term
+#                     -WAIT_SQ_SIGMA * sum over waiting vehicles and pedestrians of (wait / WAIT_SQ_REF)^2
+_FAIRNESS_TYPES = {"none", "sacrifice_theil", "abs_queue", "minimax", "sufficiency", "proportional", "jain", "wait_sq"}
+if FAIRNESS_TYPE not in _FAIRNESS_TYPES:
+    raise ValueError(f"FAIR_TSC_FAIRNESS_TYPE must be one of: {sorted(_FAIRNESS_TYPES)}")
 # sufficiency (12-14): waiting above a line is the cost, per intersection and step
 #   [w_ped_max - SUFF_PED_LINE]_+ / SUFF_PED_LINE + [w_veh_max - SUFF_VEH_LINE]_+ / SUFF_VEH_LINE
 #   (a line of 0 switches that term off); mean over intersections and steps <= FAIR_TSC_C_TARGET.
@@ -88,6 +90,8 @@ if LAMBDA_MODE not in {"pid", "fixed"}:
 #                   term is roughly 10-20 % of the person-queue reward
 FIXED_LAMBDA = float(os.environ.get("FAIR_TSC_FIXED_LAMBDA", "1.0"))
 ABS_QUEUE_SIGMA = float(os.environ.get("FAIR_TSC_ABS_QUEUE_SIGMA", "0.05"))
+WAIT_SQ_SIGMA = float(os.environ.get("FAIR_TSC_WAIT_SQ_SIGMA", "1.0"))
+WAIT_SQ_REF = float(os.environ.get("FAIR_TSC_WAIT_SQ_REF", "60.0"))
 
 SEED = int(os.environ.get("FAIR_TSC_SEED", "24"))   # training-run seed (not omega)
 
@@ -151,7 +155,20 @@ REWARD_NORM_EPS = 1e-8
 _VIOL_PRESETS = {
     "yang2015_homog": (51.4, 1.11, 0.079 / 2.0),
     "yang2015_hetero": (math.exp(6.548 / 2.814), 2.814, 0.306 / 2.0),
+    "redlen": (51.4, 1.11, 0.0),      # Weibull parameters unused
+    "mixed": (51.4, 1.11, 0.0),       # Weibull parameters unused
 }
+# redlen (12-14): Brosseau et al. 2013 (Transp. Res. F 21, Table 4 model 1): the probability that a pedestrian
+# violates during a red of length R is logistic(VIOL_RED_B0 + VIOL_RED_B1 * R).  R is the time the crosswalk
+# has been red; a person who arrived at red age R0 has violated by red age R with probability
+# 1 - (1 - P(R)) / (1 - P(R0)).  Each person draws one uniform per wait and violates when this passes it.
+# mixed (12-14): a share VIOL_IMMEDIATE_SHARE of the persons (Li 2013, 13.8 %) intends to cross on arrival,
+# the others follow redlen; a person that intends to cross goes only when every conflicting lane's lead
+# vehicle is at least VIOL_GAP_S from the stop line (Koh & Wong 2014, 85th percentile rejected gap 6.3 s).
+VIOL_RED_B0 = float(os.environ.get("FAIR_TSC_VIOL_RED_B0", "-5.76"))
+VIOL_RED_B1 = float(os.environ.get("FAIR_TSC_VIOL_RED_B1", "0.102"))
+VIOL_IMMEDIATE_SHARE = float(os.environ.get("FAIR_TSC_VIOL_IMMEDIATE_SHARE", "0.138"))
+VIOL_GAP_S = float(os.environ.get("FAIR_TSC_VIOL_GAP_S", "6.3"))
 # yang2015_hetero (12-14): Table 4 "with heterogeneity": P 2.814, constant -6.548 (eta = exp(6.548 / 2.814)
 # = 10.25 s), cross traffic -0.306 per veh/lane/min, gamma frailty with mean 1 and variance theta 6.877.
 # Each pedestrian draws a frailty a (fixed per person id and omega seed); its hazard is a times the baseline

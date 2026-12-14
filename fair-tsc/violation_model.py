@@ -118,8 +118,10 @@ class RiskEventInjector:
             except Exception:
                 continue
 
-            hetero = C.VIOL_MODEL == "yang2015_hetero"
+            redlen = C.VIOL_MODEL in ("redlen", "mixed")
+            hetero = C.VIOL_MODEL == "yang2015_hetero" or redlen
             waiting = self._waiting_persons(ts) if hetero else {}
+            red_age = self._red_age(ts, now, waiting) if redlen else 0.0
             for crossing_id, data in crossing_data.items():
                 flow = self._take_flow(ts, crossing_id, now)
                 queue = int(data.get("queue", 0) or 0)
@@ -129,7 +131,11 @@ class RiskEventInjector:
 
                 step_key = self._step_key(now)
                 n_viol = 1
-                if hetero:
+                if redlen:
+                    n_viol, p_step, p_event = self._redlen_violators(ts, crossing_id, waiting.get(crossing_id, []), red_age)
+                    u_event = float("nan")
+                    triggered = n_viol > 0
+                elif hetero:
                     n_viol, p_step, p_event = self._hetero_violators(ts, waiting.get(crossing_id, []), flow, step_key)
                     u_event = float("nan")
                     triggered = n_viol > 0
@@ -232,6 +238,57 @@ class RiskEventInjector:
                 n_viol += 1
                 self._violated_at[pid] = wait
         return n_viol, p_max, 1.0 - p_none
+
+    # ── redlen / mixed: red length (Brosseau 2013), immediate crossers (Li 2013), gaps (Koh & Wong 2014) ──
+
+    def _red_age(self, ts, now: float, waiting) -> float:
+        """Time the crosswalks of this signal have been red (never below the longest current wait)."""
+        last = getattr(self, "_ped_green_last", None)
+        if last is None:
+            last = self._ped_green_last = {}
+        if not ts.is_yellow and ts.green_phase == ts.ped_phase_index:
+            last[ts.id] = now
+        age = now - last.setdefault(ts.id, now)
+        for c_id in ts.crossing_ids:
+            for _pid, wait in waiting.get(c_id, []):
+                age = max(age, wait)
+        return float(age)
+
+    @staticmethod
+    def _red_probability(red_age: float) -> float:
+        return 1.0 / (1.0 + math.exp(-(float(C.VIOL_RED_B0) + float(C.VIOL_RED_B1) * max(float(red_age), 0.0))))
+
+    def _redlen_violators(self, ts, crossing_id: str, persons: Sequence[Tuple[str, float]], red_age: float):
+        """Persons of one crosswalk that violate in this step; (count, largest intent probability, nan)."""
+        dt = self._dt(ts)
+        mixed = C.VIOL_MODEL == "mixed"
+        p_now = self._red_probability(red_age)
+        gap_ok = None
+        n_viol, p_max = 0, 0.0
+        for pid, wait in persons:
+            done_at = self._violated_at.get(pid)
+            if done_at is not None:
+                if wait >= done_at:              # still the same wait: already counted
+                    continue
+                del self._violated_at[pid]       # a new wait started
+            arrival = int(round((red_age - wait) / max(dt, 1e-9)))          # stable during one wait
+            if mixed and self._common_uniform(0, f"type|{pid}") < float(C.VIOL_IMMEDIATE_SHARE):
+                intent = 1.0
+            else:
+                p_arr = self._red_probability(max(red_age - wait, 0.0))
+                intent = max(1.0 - (1.0 - p_now) / max(1.0 - p_arr, 1e-9), 0.0)
+            p_max = max(p_max, intent)
+            if self._common_uniform(arrival, f"redlen|{pid}") >= intent:
+                continue
+            if mixed:
+                if gap_ok is None:
+                    lanes = self._conflict_lanes_for_crossing(ts, crossing_id)
+                    gap_ok = all(self._lead_time_to_stop_line(ts, lane) >= float(C.VIOL_GAP_S) for lane in lanes)
+                if not gap_ok:
+                    continue                     # goes at the first acceptable gap
+            n_viol += 1
+            self._violated_at[pid] = wait
+        return n_viol, p_max, float("nan")
 
     def _effective_conflict_lanes(self, ts, crossing_id: str, step_key: int) -> List[str]:
         """Conflicting lanes whose lead vehicle has to yield (C.VIOL_VEH_EFFECT)."""

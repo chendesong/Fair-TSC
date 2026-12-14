@@ -131,6 +131,22 @@ def minimax_credit(queue_tn: np.ndarray, steps_per_cycle: int) -> Dict[str, np.n
     return out
 
 
+def jain_credit(queue_tn: np.ndarray, steps_per_cycle: int) -> Dict[str, np.ndarray]:
+    """Equal outcome: cost = 1 - Jain index of the intersections' mean queue, with its prefix (temporal) credit."""
+    q = np.asarray(queue_tn, dtype=np.float64)
+
+    def cost(prefix_sum: np.ndarray, n_m: int) -> float:
+        s2 = float(np.sum(prefix_sum ** 2))
+        if s2 <= 0.0:
+            return 0.0
+        return 1.0 - float(np.sum(prefix_sum)) ** 2 / (prefix_sum.size * s2)
+
+    out = _prefix_credit(q, steps_per_cycle, cost)
+    out["cost"] = out["episode_cost"]
+    out["mean_queue"] = q.mean(axis=0)
+    return out
+
+
 def sufficiency_credit(
     ped_wait_max_tn: np.ndarray,
     veh_wait_max_tn: np.ndarray,

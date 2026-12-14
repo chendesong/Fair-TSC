@@ -45,6 +45,7 @@ from fairness import (
     intra_credit_per_step,
     intra_theil_credit,
     minimax_credit,
+    jain_credit,
     sufficiency_credit,
     per_agent_theil_credit,
     normalize_advantages,
@@ -69,6 +70,8 @@ def method_name(kind: str) -> str:
         "minimax": "minimax",
         "sufficiency": "suff" if C.SUFF_VEH_LINE > 0 else "suffped",
         "proportional": "propfair",
+        "jain": "jain",
+        "wait_sq": "waitsq",
     }[C.FAIRNESS_TYPE]
     if C.FAIRNESS_TYPE in {"sacrifice_theil", "minimax"}:
         if C.LAMBDA_MODE == "fixed":
@@ -178,7 +181,7 @@ def train(kind: str = "marl") -> str:
         if fair_type == "sacrifice_theil":
             nc.require(sampler.pool)   # common random numbers: every train omega
     pid = None
-    if fair_type in {"sacrifice_theil", "minimax", "sufficiency"} and C.LAMBDA_MODE == "pid":
+    if fair_type in {"sacrifice_theil", "minimax", "sufficiency", "jain"} and C.LAMBDA_MODE == "pid":
         pid = PIDFairnessController(
             target=C.MINIMAX_C_TARGET if fair_type == "minimax" else C.FAIR_C_TARGET,
             kp=C.PID_KP,
@@ -269,6 +272,7 @@ def train(kind: str = "marl") -> str:
                 critic=critic, critic_input=critic_input, buffer=buffer,
                 abs_queue_sigma=abs_sigma, phase_wait=measure_intra,
                 log_reward=(fair_type == "proportional"),
+                wait_sq_sigma=C.WAIT_SQ_SIGMA if fair_type == "wait_sq" else None,
                 measure="detailed" if fair_type == "sufficiency" else "none",
             )
             if rec.n_steps != n_step:
@@ -297,6 +301,10 @@ def train(kind: str = "marl") -> str:
                         "agent_cost": per_agent_theil_credit(gaps, C.THEIL_EPS) / C.T_REF}
             elif fair_type == "minimax":
                 fair = minimax_credit(-rec.raw_rewards, C.STEPS_PER_CYCLE)
+                fair["cost"] = fair["cost"] / C.COST_REF
+                fair["gamma_t"] = fair["gamma_t"] / C.COST_REF
+            elif fair_type == "jain":
+                fair = jain_credit(-rec.raw_rewards, C.STEPS_PER_CYCLE)
                 fair["cost"] = fair["cost"] / C.COST_REF
                 fair["gamma_t"] = fair["gamma_t"] / C.COST_REF
             elif fair_type == "sufficiency":

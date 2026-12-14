@@ -282,6 +282,28 @@ class FairTSCEnv:
                 wcnt[i, p] = float(len(new))
         return {"phase_wait_sum": wsum, "phase_wait_cnt": wcnt}
 
+    def wait_sq_snapshot(self, ref: float) -> np.ndarray:
+        """Per intersection: sum over waiting vehicles and waiting pedestrians of (waiting time / ref)^2."""
+        out = np.zeros(self.num_agents, dtype=np.float64)
+        ped_sq: Dict[str, float] = {}
+        sumo = None
+        for i, a in enumerate(self.agent_ids):
+            ts = self.traffic_signal(a)
+            if sumo is None:
+                sumo = ts.sumo
+                for pid in sumo.person.getIDList():
+                    edge = sumo.person.getNextEdge(pid)
+                    if not edge.startswith(":"):
+                        continue
+                    w = float(sumo.person.getWaitingTime(pid))
+                    if w > 0 and sumo.person.getSpeed(pid) < 0.1:
+                        ped_sq[edge] = ped_sq.get(edge, 0.0) + (w / ref) ** 2
+            v_sq = 0.0
+            for v in ts._get_veh_list():
+                v_sq += (float(sumo.vehicle.getWaitingTime(v)) / ref) ** 2
+            out[i] = v_sq + sum(ped_sq.get(c, 0.0) for c in ts.crossing_ids)
+        return out
+
     def intersection_snapshot(self, detailed: bool = False) -> Dict[str, np.ndarray]:
         """Per-intersection quantities at the current step, ordered by agent_ids.
 

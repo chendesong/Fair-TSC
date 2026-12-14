@@ -64,6 +64,7 @@ def run_episode(
     risk_cfg: Optional[RiskConfig] = None,
     abs_queue_sigma: Optional[float] = None,
     log_reward: bool = False,
+    wait_sq_sigma: Optional[float] = None,
     measure: str = "none",
     phase_wait: bool = False,
 ) -> EpisodeRecord:
@@ -81,6 +82,8 @@ def run_episode(
                lanes l and crosswalks z (abs_queue fairness type only).
     log_reward : proportional fairness, training reward becomes
                -REWARD_SCALE * log(1 + person queue_i) (raw rewards unchanged).
+    wait_sq_sigma : individual waits, training reward becomes R_i - sigma * sum over the waiting
+               vehicles and pedestrians of intersection i of (wait / WAIT_SQ_REF)^2.
     """
     obs = env.reset(omega=omega)
     injector = None
@@ -119,6 +122,8 @@ def run_episode(
         train_r = raw - float(abs_queue_sigma) * snap["lane_q_sq"] if need_lane_sq else raw
         if log_reward:
             train_r = -float(C.REWARD_SCALE) * np.log1p(np.maximum(-raw, 0.0))
+        if wait_sq_sigma is not None:
+            train_r = raw - float(wait_sq_sigma) * env.wait_sq_snapshot(C.WAIT_SQ_REF)
         raw_rows.append(raw)
         train_rows.append(train_r)
 
