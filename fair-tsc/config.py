@@ -77,6 +77,9 @@ COST_REF = float(os.environ.get("FAIR_TSC_COST_REF", "1.0"))
 #   divided by COST_REF (pure MAPPO's value), <= FAIR_TSC_C_TARGET; per-intersection temporal credit.
 #   SAC_TOL > 0 draws a line: only the loss above SAC_TOL counts, [loss_i - SAC_TOL]_+ (0.1 = 10% worse than pi_NC).
 SAC_TOL = float(os.environ.get("FAIR_TSC_SAC_TOL", "0.0"))
+# The main fairness constraint is switched on after this many episodes (0 = from the start); before that the
+# cost is only logged.  For costs measured against a trained reference, which are very large for an untrained policy.
+FAIR_START_EP = int(os.environ.get("FAIR_TSC_FAIR_START_EP", "0"))
 # Sufficiency as a second constraint next to another FAIRNESS_TYPE (12-14, e.g. sacrifice_theil between
 # intersections + sufficiency within each intersection): own PID multiplier, per-intersection credit,
 # cost / SUFF_COST_REF <= SUFF_C_TARGET.

@@ -329,7 +329,9 @@ def train(kind: str = "marl") -> str:
                 fair["cost"] = fair["cost"] / C.COST_REF
                 fair["gamma_tn"] = fair["gamma_tn"] / C.COST_REF
             pid_stats = {"lambda_fair": 0.0}
-            if fair is not None:
+            if fair is not None and episode <= C.FAIR_START_EP:
+                row_fair["fair_cost"] = fair["cost"]          # logged only, constraint not active yet
+            elif fair is not None:
                 if pid is not None:
                     pid_stats = pid.update(fair["cost"])
                     lam = pid.lambda_value
