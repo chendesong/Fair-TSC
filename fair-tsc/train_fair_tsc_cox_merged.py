@@ -312,7 +312,7 @@ def train(kind: str = "marl") -> str:
                 fair = {"cost": theil["cost"] / C.T_REF, "gamma_t": theil["gamma_t"] / C.T_REF,
                         "agent_cost": per_agent_theil_credit(gaps, C.THEIL_EPS) / C.T_REF}
             elif fair_type == "sacrifice_onesided":
-                fair = onesided_sacrifice_credit(nc.rewards(omega.omega_id), rec.raw_rewards, C.STEPS_PER_CYCLE)
+                fair = onesided_sacrifice_credit(nc.rewards(omega.omega_id), rec.raw_rewards, C.STEPS_PER_CYCLE, C.SAC_TOL)
                 fair["cost"] = fair["cost"] / C.COST_REF
                 fair["gamma_t"] = fair["gamma_t"] / C.COST_REF
             elif fair_type == "minimax":

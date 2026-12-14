@@ -118,7 +118,7 @@ def sacrifice_theil_credit(
 
 
 def onesided_sacrifice_credit(rewards_nc_tn: np.ndarray, rewards_tn: np.ndarray,
-                              steps_per_cycle: int) -> Dict[str, np.ndarray]:
+                              steps_per_cycle: int, tol: float = 0.0) -> Dict[str, np.ndarray]:
     """One-sided sacrifice (12-14): cost = mean_i [G_i^NC - G_i]_+ / |G_i^NC|, the relative loss of the
     intersections that are worse off than under pi_NC; gains are not counted.  Prefix (temporal) credit."""
     nc = np.asarray(rewards_nc_tn, dtype=np.float64)
@@ -129,10 +129,10 @@ def onesided_sacrifice_credit(rewards_nc_tn: np.ndarray, rewards_tn: np.ndarray,
     denom = np.maximum(np.abs(nc.sum(axis=0)) / n_step, 1e-6)       # mean |r_i^NC| per step
 
     def cost(prefix_sum: np.ndarray, n_m: int) -> float:
-        return float(np.mean(np.maximum(prefix_sum, 0.0) / (n_step * denom)))
+        return float(np.mean(np.maximum(prefix_sum - tol * n_m * denom, 0.0) / (n_step * denom)))
 
     out = _prefix_credit(nc - mr, steps_per_cycle, cost)
-    loss = np.maximum(nc.sum(axis=0) - mr.sum(axis=0), 0.0) / (n_step * denom)
+    loss = (nc.sum(axis=0) - mr.sum(axis=0)) / (n_step * denom)      # relative loss, negative = gain
     out.update({"cost": out["episode_cost"], "rel_loss": loss})
     return out
 

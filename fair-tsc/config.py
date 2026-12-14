@@ -75,6 +75,8 @@ COST_REF = float(os.environ.get("FAIR_TSC_COST_REF", "1.0"))
 # sacrifice_onesided (12-14): only intersections that are worse off than under pi_NC count,
 #   cost = mean_i [G_i^NC - G_i]_+ / |G_i^NC|  (relative loss; intersections that gain contribute 0),
 #   divided by COST_REF (pure MAPPO's value), <= FAIR_TSC_C_TARGET; temporal credit shared by all agents.
+#   SAC_TOL > 0 draws a line: only the loss above SAC_TOL counts, [loss_i - SAC_TOL]_+ (0.1 = 10% worse than pi_NC).
+SAC_TOL = float(os.environ.get("FAIR_TSC_SAC_TOL", "0.0"))
 # Sufficiency as a second constraint next to another FAIRNESS_TYPE (12-14, e.g. sacrifice_theil between
 # intersections + sufficiency within each intersection): own PID multiplier, per-intersection credit,
 # cost / SUFF_COST_REF <= SUFF_C_TARGET.
