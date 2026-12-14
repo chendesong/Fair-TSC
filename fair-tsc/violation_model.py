@@ -15,6 +15,17 @@ the crosswalk.  Violations are never part of the reward.
 eta_w / nu_w / beta_f are read from TrafficSignal (lambda_w / k_w / beta_f),
 which config.py sets (Yang et al. 2015 by default).
 
+FAIR_TSC_VIOL_MODEL=yang2015_hetero (12-14) uses the model the paper selects
+(Table 4, with heterogeneity) at the level of the single pedestrian: person j
+has a gamma frailty a_j (mean 1, variance theta; fixed by omega seed and person
+id) and, with w_j its own waiting time,
+
+    Delta H_j = a_j [ (w_j/eta_w)^nu_w - ([w_j - dt]_+/eta_w)^nu_w ] exp(-beta_f f)
+    p_j       = 1 - exp(-Delta H_j)
+
+A person violates at most once per wait.  A crosswalk has one event in a step if
+at least one of its waiting persons violates (the event records how many).
+
 f_{i,z}(t) is the measured conflicting vehicle flow of crosswalk z over the
 control interval that just ended, in veh/min: the number of vehicles that
 left an incoming lane into a movement whose path conflicts with z, times
@@ -29,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import random
 from collections import Counter
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -79,6 +91,9 @@ class RiskEventInjector:
         self.num_events = 0
         self.num_vehicle_slowdowns = 0
         self.num_conflicts = 0                # events that act on at least one vehicle lane
+        self.num_violators = 0                # persons (yang2015_hetero); = events otherwise
+        self._frailty: Dict[str, float] = {}
+        self._violated_at: Dict[str, float] = {}   # person id -> waiting time when it violated
         self.active: List[Dict] = []          # active yielding constraints
         self.max_yield_decel = 0.0
         # measured conflicting flow: (ts, crossing) -> vehicles this interval
@@ -103,6 +118,8 @@ class RiskEventInjector:
             except Exception:
                 continue
 
+            hetero = C.VIOL_MODEL == "yang2015_hetero"
+            waiting = self._waiting_persons(ts) if hetero else {}
             for crossing_id, data in crossing_data.items():
                 flow = self._take_flow(ts, crossing_id, now)
                 queue = int(data.get("queue", 0) or 0)
@@ -110,17 +127,24 @@ class RiskEventInjector:
                 if queue <= 0 or max_wait <= 0.0:
                     continue
 
-                p_step = self._per_person_step_probability(ts, max_wait, flow)
-                p_event = 1.0 - (1.0 - p_step) ** queue
-                p_event = min(max(p_event, 0.0), 1.0)
                 step_key = self._step_key(now)
-                u_event = self._common_uniform(step_key, crossing_id)
-                if self.event_plan is None:
-                    triggered = u_event < p_event
+                n_viol = 1
+                if hetero:
+                    n_viol, p_step, p_event = self._hetero_violators(ts, waiting.get(crossing_id, []), flow, step_key)
+                    u_event = float("nan")
+                    triggered = n_viol > 0
                 else:
-                    triggered = (step_key, crossing_id) in self.event_plan
+                    p_step = self._per_person_step_probability(ts, max_wait, flow)
+                    p_event = 1.0 - (1.0 - p_step) ** queue
+                    p_event = min(max(p_event, 0.0), 1.0)
+                    u_event = self._common_uniform(step_key, crossing_id)
+                    if self.event_plan is None:
+                        triggered = u_event < p_event
+                    else:
+                        triggered = (step_key, crossing_id) in self.event_plan
                 if not triggered:
                     continue
+                self.num_violators += n_viol
 
                 lanes = self._effective_conflict_lanes(ts, crossing_id, step_key)
                 if lanes:
@@ -135,6 +159,7 @@ class RiskEventInjector:
                     "p_step": p_step,
                     "p_event": p_event,
                     "u_event": u_event,
+                    "violators": n_viol,
                     "conflict_lanes": " ".join(lanes),
                     "vehicles_slowed": 0,
                     "vehicle_ids": "",
@@ -149,6 +174,64 @@ class RiskEventInjector:
                     )
         # the constraint acts from the event time on
         self._apply_constraints(now)
+
+    # ── yang2015_hetero: single pedestrians with gamma frailty ──
+
+    def _waiting_persons(self, ts) -> Dict[str, List[Tuple[str, float]]]:
+        """crossing id -> [(person id, waiting time)] of the queued pedestrians (same filter as
+        TrafficSignal.get_pedestrian_data_per_crossing); one scan per decision step, shared by all signals."""
+        sumo = ts.sumo
+        now = sumo.simulation.getTime()
+        cache = getattr(self, "_person_cache", None)
+        if cache is None or cache[0] != now:
+            by_edge: Dict[str, List[Tuple[str, float]]] = {}
+            alive = set()
+            for pid in sumo.person.getIDList():
+                alive.add(pid)
+                next_edge = sumo.person.getNextEdge(pid)
+                if not next_edge.startswith(":"):
+                    continue
+                wait = float(sumo.person.getWaitingTime(pid))
+                if wait <= 0 or sumo.person.getSpeed(pid) >= 0.1:
+                    continue
+                by_edge.setdefault(next_edge, []).append((pid, wait))
+            for pid in [p for p in self._violated_at if p not in alive]:
+                del self._violated_at[pid]
+            cache = (now, by_edge)
+            self._person_cache = cache
+        return cache[1]
+
+    def _person_frailty(self, pid: str) -> float:
+        """Gamma frailty with mean 1 and variance theta, fixed by omega seed and person id."""
+        a = self._frailty.get(pid)
+        if a is None:
+            theta = max(float(C.VIOL_THETA), 1e-9)
+            key = f"{self.seed}|frailty|{pid}".encode("utf-8")
+            rs = int.from_bytes(hashlib.blake2b(key, digest_size=8).digest(), byteorder="big", signed=False)
+            a = float(random.Random(rs).gammavariate(1.0 / theta, theta))
+            self._frailty[pid] = a
+        return a
+
+    def _hetero_violators(self, ts, persons: Sequence[Tuple[str, float]], flow: float, step_key: int):
+        """Number of persons of one crosswalk that violate in this step, the largest single-person
+        probability and the probability that at least one violates."""
+        dt = self._dt(ts)
+        n_viol, p_max, p_none = 0, 0.0, 1.0
+        for pid, wait in persons:
+            done_at = self._violated_at.get(pid)
+            if done_at is not None:
+                if wait >= done_at:              # still the same wait: already counted
+                    continue
+                del self._violated_at[pid]       # a new wait started
+            base = self._integrated_hazard(ts, wait, flow) - self._integrated_hazard(ts, max(wait - dt, 0.0), flow)
+            delta_h = self._person_frailty(pid) * max(base, 0.0) * max(float(self.cfg.hazard_multiplier), 0.0)
+            p = 1.0 - math.exp(-delta_h)
+            p_max = max(p_max, p)
+            p_none *= 1.0 - p
+            if self._common_uniform(step_key, f"person|{pid}") < p:
+                n_viol += 1
+                self._violated_at[pid] = wait
+        return n_viol, p_max, 1.0 - p_none
 
     def _effective_conflict_lanes(self, ts, crossing_id: str, step_key: int) -> List[str]:
         """Conflicting lanes whose lead vehicle has to yield (C.VIOL_VEH_EFFECT)."""
@@ -478,6 +561,7 @@ class RiskEventInjector:
             "risk_events": int(self.num_events),
             "risk_vehicle_slowdowns": int(self.num_vehicle_slowdowns),
             "risk_conflicts": int(self.num_conflicts),
+            "risk_violators": int(self.num_violators),
             "risk_events_per_hour": float(self.num_events) * 3600.0 / max(self.horizon_seconds, 1.0),
             "risk_max_yield_decel": float(self.max_yield_decel),
             "risk_mean_flow_veh_min": (

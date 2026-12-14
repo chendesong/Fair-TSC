@@ -63,6 +63,7 @@ def run_episode(
     violations: bool = C.VIOLATIONS_ENABLED,
     risk_cfg: Optional[RiskConfig] = None,
     abs_queue_sigma: Optional[float] = None,
+    log_reward: bool = False,
     measure: str = "none",
     phase_wait: bool = False,
 ) -> EpisodeRecord:
@@ -78,6 +79,8 @@ def run_episode(
     abs_queue_sigma : FairSignal-style shaping, training reward becomes
                R_i - sigma * (sum_l q_l^2 + sum_z (q^p_z)^2) over vehicle
                lanes l and crosswalks z (abs_queue fairness type only).
+    log_reward : proportional fairness, training reward becomes
+               -REWARD_SCALE * log(1 + person queue_i) (raw rewards unchanged).
     """
     obs = env.reset(omega=omega)
     injector = None
@@ -114,6 +117,8 @@ def run_episode(
         for key, val in snap.items():
             meas_rows.setdefault(key, []).append(val)
         train_r = raw - float(abs_queue_sigma) * snap["lane_q_sq"] if need_lane_sq else raw
+        if log_reward:
+            train_r = -float(C.REWARD_SCALE) * np.log1p(np.maximum(-raw, 0.0))
         raw_rows.append(raw)
         train_rows.append(train_r)
 

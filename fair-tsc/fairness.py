@@ -131,6 +131,44 @@ def minimax_credit(queue_tn: np.ndarray, steps_per_cycle: int) -> Dict[str, np.n
     return out
 
 
+def sufficiency_credit(
+    ped_wait_max_tn: np.ndarray,
+    veh_wait_max_tn: np.ndarray,
+    steps_per_cycle: int,
+    ped_line: float,
+    veh_line: float,
+) -> Dict[str, np.ndarray]:
+    """Sufficientarian cost (12-14): waiting above the line, per intersection and step,
+        e_i(t) = [w^p_i(t) - ped_line]_+ / ped_line + [w^v_i(t) - veh_line]_+ / veh_line
+    (w = longest wait at the intersection; a line <= 0 switches the term off).
+    cost = mean over i and t.  Per-intersection temporal credit: the part of the
+    intersection's cost that arises from the current cycle onward,
+        Gamma_i(t) = (1/T) sum_{s >= first step of cycle m(t)} e_i(s).
+    """
+    pw = np.asarray(ped_wait_max_tn, dtype=np.float64)
+    vw = np.asarray(veh_wait_max_tn, dtype=np.float64)
+    ped = np.clip(pw - ped_line, 0.0, None) / ped_line if ped_line > 0 else np.zeros_like(pw)
+    veh = np.clip(vw - veh_line, 0.0, None) / veh_line if veh_line > 0 else np.zeros_like(vw)
+    e = ped + veh
+    n_step = e.shape[0]
+    spc = int(steps_per_cycle)
+    if spc <= 0 or n_step % spc != 0:
+        raise ValueError(f"N_step={n_step} is not a whole number of cycles of {spc} epochs")
+    csum = np.cumsum(e, axis=0)
+    per_agent = csum[-1] / n_step                                   # [N]
+    before = np.zeros_like(e)                                       # cost booked before the current cycle
+    for m in range(1, n_step // spc):
+        before[m * spc:(m + 1) * spc] = csum[m * spc - 1] / n_step
+    gamma_tn = per_agent[None, :] - before
+    return {
+        "cost": float(per_agent.mean()),
+        "per_agent": per_agent,
+        "gamma_tn": gamma_tn.astype(np.float32),
+        "ped_cost": float(ped.mean()),
+        "veh_cost": float(veh.mean()),
+    }
+
+
 # ── Intra-intersection fairness (12-12: phases share one cycle) ──────
 
 def phase_mean_waits(wait_sum_np: np.ndarray, wait_cnt_np: np.ndarray) -> np.ndarray:

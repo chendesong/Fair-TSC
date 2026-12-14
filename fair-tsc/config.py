@@ -10,6 +10,7 @@ T_inter_0 / T_intra_0 normalisation, eps_ell, eps_T, the V_UE / V_NC
 reference critic, synthetic demand levels.
 """
 
+import math
 import os
 import time
 
@@ -54,8 +55,20 @@ SCENARIO_TAG = "4x4_nyc_real"
 #                     -sigma * sum_l q_l^2)
 #   minimax         : worst intersection, cost = max_i mean queue_i, PID
 FAIRNESS_TYPE = os.environ.get("FAIR_TSC_FAIRNESS_TYPE", "sacrifice_theil").lower()
-if FAIRNESS_TYPE not in {"none", "sacrifice_theil", "abs_queue", "minimax"}:
-    raise ValueError("FAIR_TSC_FAIRNESS_TYPE must be one of: none, sacrifice_theil, abs_queue, minimax")
+if FAIRNESS_TYPE not in {"none", "sacrifice_theil", "abs_queue", "minimax", "sufficiency", "proportional"}:
+    raise ValueError(
+        "FAIR_TSC_FAIRNESS_TYPE must be one of: none, sacrifice_theil, abs_queue, minimax, sufficiency, proportional"
+    )
+# sufficiency (12-14): waiting above a line is the cost, per intersection and step
+#   [w_ped_max - SUFF_PED_LINE]_+ / SUFF_PED_LINE + [w_veh_max - SUFF_VEH_LINE]_+ / SUFF_VEH_LINE
+#   (a line of 0 switches that term off); mean over intersections and steps <= FAIR_TSC_C_TARGET.
+#   Pedestrians 40 s: HCM pedestrian LOS E (high likelihood of non-compliance); vehicles 90 s: one cycle.
+# proportional (12-14): training reward of intersection i becomes -log(1 + person queue_i).
+SUFF_PED_LINE = float(os.environ.get("FAIR_TSC_SUFF_PED_LINE", "40.0"))
+SUFF_VEH_LINE = float(os.environ.get("FAIR_TSC_SUFF_VEH_LINE", "90.0"))
+# minimax / sufficiency cost and credit are divided by COST_REF (pure MAPPO's value of the same cost),
+# so the target is a fraction of MAPPO (for minimax: FAIR_TSC_MINIMAX_C_TARGET).
+COST_REF = float(os.environ.get("FAIR_TSC_COST_REF", "1.0"))
 # CREDIT: temporal = Gamma(t) (paper Eq. fair_step), same for every agent;
 # none = charge the whole episode cost to every step (A - lambda * C_fair);
 # per_agent = each intersection's positive Theil term [(x_i/mu) ln(x_i/mu)]_+,
@@ -137,8 +150,13 @@ REWARD_NORM_EPS = 1e-8
 # yang2015_hetero : same paper, model with individual differences (E4)
 _VIOL_PRESETS = {
     "yang2015_homog": (51.4, 1.11, 0.079 / 2.0),
-    "yang2015_hetero": (10.2, 2.81, 0.306 / 2.0),
+    "yang2015_hetero": (math.exp(6.548 / 2.814), 2.814, 0.306 / 2.0),
 }
+# yang2015_hetero (12-14): Table 4 "with heterogeneity": P 2.814, constant -6.548 (eta = exp(6.548 / 2.814)
+# = 10.25 s), cross traffic -0.306 per veh/lane/min, gamma frailty with mean 1 and variance theta 6.877.
+# Each pedestrian draws a frailty a (fixed per person id and omega seed); its hazard is a times the baseline
+# evaluated at its own waiting time, and it violates at most once per wait.
+VIOL_THETA = float(os.environ.get("FAIR_TSC_VIOL_THETA", "6.877"))
 VIOL_MODEL = os.environ.get("FAIR_TSC_VIOL_MODEL", "yang2015_homog").lower()
 if VIOL_MODEL not in _VIOL_PRESETS:
     raise ValueError(f"FAIR_TSC_VIOL_MODEL must be one of {sorted(_VIOL_PRESETS)}")

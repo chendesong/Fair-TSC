@@ -177,3 +177,23 @@ def test_intra_credit():
     vw = phase_values(wsp.sum(0), wcp.sum(0), "wait")[0]
     vq = phase_values(wsp.sum(0), wcp.sum(0), "queue", 1.5)[0]
     assert vw.argmin() == 2 and vq.argmax() == 2
+
+
+def test_sufficiency_credit():
+    """Sufficientarian cost: waiting above the line; per-intersection temporal credit (12-14)."""
+    from fairness import sufficiency_credit
+    spc, T = 3, 6
+    pw = np.zeros((T, 2)); vw = np.zeros((T, 2))
+    pw[:, 0] = [10, 50, 60, 20, 80, 30]          # ped line 40: excess 10, 20, 40 -> 0.25, 0.5, 1.0
+    vw[:, 1] = [0, 0, 180, 0, 0, 0]              # veh line 90: excess 90 -> 1.0
+    out = sufficiency_credit(pw, vw, spc, 40.0, 90.0)
+    assert np.allclose(out["per_agent"], [1.75 / T, 1.0 / T])
+    assert np.isclose(out["cost"], (1.75 + 1.0) / T / 2)
+    assert np.isclose(out["ped_cost"] + out["veh_cost"], out["cost"])
+    g = out["gamma_tn"]
+    # cycle 1 carries the whole cost; cycle 2 only what arises from step 3 on
+    assert np.allclose(g[:3, 0], 1.75 / T) and np.allclose(g[3:, 0], 1.0 / T)
+    assert np.allclose(g[:3, 1], 1.0 / T) and np.allclose(g[3:, 1], 0.0)
+    # a line of 0 switches the term off
+    assert np.isclose(sufficiency_credit(pw, vw, spc, 40.0, 0.0)["veh_cost"], 0.0)
+
