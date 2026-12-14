@@ -314,7 +314,7 @@ def train(kind: str = "marl") -> str:
             elif fair_type == "sacrifice_onesided":
                 fair = onesided_sacrifice_credit(nc.rewards(omega.omega_id), rec.raw_rewards, C.STEPS_PER_CYCLE, C.SAC_TOL)
                 fair["cost"] = fair["cost"] / C.COST_REF
-                fair["gamma_t"] = fair["gamma_t"] / C.COST_REF
+                fair["gamma_tn"] = fair["gamma_tn"] / C.COST_REF
             elif fair_type == "minimax":
                 fair = minimax_credit(-rec.raw_rewards, C.STEPS_PER_CYCLE)
                 fair["cost"] = fair["cost"] / C.COST_REF
@@ -336,7 +336,7 @@ def train(kind: str = "marl") -> str:
                 else:
                     lam = float(C.FIXED_LAMBDA)
                     pid_stats = {"lambda_fair": lam}
-                if fair_type == "sufficiency":
+                if fair_type in {"sufficiency", "sacrifice_onesided"}:
                     credit = np.asarray(fair["gamma_tn"], dtype=np.float32)       # [T, N], per intersection
                 else:
                     credit = credit_per_step(fair, C.CREDIT, rec.n_steps)

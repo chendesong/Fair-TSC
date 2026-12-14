@@ -120,7 +120,9 @@ def sacrifice_theil_credit(
 def onesided_sacrifice_credit(rewards_nc_tn: np.ndarray, rewards_tn: np.ndarray,
                               steps_per_cycle: int, tol: float = 0.0) -> Dict[str, np.ndarray]:
     """One-sided sacrifice (12-14): cost = mean_i [G_i^NC - G_i]_+ / |G_i^NC|, the relative loss of the
-    intersections that are worse off than under pi_NC; gains are not counted.  Prefix (temporal) credit."""
+    intersections that are worse off than under pi_NC; gains are not counted.  gamma_t is the shared prefix
+    (temporal) credit, gamma_tn the per-intersection one (used in training: a shared charge of this size does
+    not tell the intersections apart and drowns the efficiency advantage)."""
     nc = np.asarray(rewards_nc_tn, dtype=np.float64)
     mr = np.asarray(rewards_tn, dtype=np.float64)
     if nc.shape != mr.shape:
@@ -133,7 +135,18 @@ def onesided_sacrifice_credit(rewards_nc_tn: np.ndarray, rewards_tn: np.ndarray,
 
     out = _prefix_credit(nc - mr, steps_per_cycle, cost)
     loss = (nc.sum(axis=0) - mr.sum(axis=0)) / (n_step * denom)      # relative loss, negative = gain
-    out.update({"cost": out["episode_cost"], "rel_loss": loss})
+    # per-intersection credit (as for sufficiency): the part of intersection i's own cost that arises
+    # from the current cycle onward; its mean over intersections is gamma_t
+    spc = int(steps_per_cycle)
+    csum = np.cumsum(nc - mr, axis=0)
+    per_agent = np.maximum(csum[-1] - tol * n_step * denom, 0.0) / (n_step * denom)        # [N]
+    before = np.zeros_like(csum)
+    for m in range(1, n_step // spc):
+        n_m = m * spc
+        before[n_m:n_m + spc] = np.maximum(csum[n_m - 1] - tol * n_m * denom, 0.0) / (n_step * denom)
+    out.update({"cost": out["episode_cost"], "rel_loss": loss, "per_agent": per_agent,
+                "gamma_tn": (per_agent[None, :] - before).astype(np.float32)})
+    assert np.isclose(per_agent.mean(), out["episode_cost"], rtol=1e-9, atol=1e-12)
     return out
 
 
