@@ -80,6 +80,9 @@ SAC_TOL = float(os.environ.get("FAIR_TSC_SAC_TOL", "0.0"))
 # The main fairness constraint is switched on after this many episodes (0 = from the start); before that the
 # cost is only logged.  For costs measured against a trained reference, which are very large for an untrained policy.
 FAIR_START_EP = int(os.environ.get("FAIR_TSC_FAIR_START_EP", "0"))
+# Warm start: load actor and critic from this checkpoint and continue its episode / step count
+# (TOTAL_STEPS stays the total budget).  Optimisers and PID multipliers start fresh.
+INIT_CKPT = os.environ.get("FAIR_TSC_INIT_CKPT", "")
 # Sufficiency as a second constraint next to another FAIRNESS_TYPE (12-14, e.g. sacrifice_theil between
 # intersections + sufficiency within each intersection): own PID multiplier, per-intersection credit,
 # cost / SUFF_COST_REF <= SUFF_C_TARGET.

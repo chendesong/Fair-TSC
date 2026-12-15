@@ -275,6 +275,16 @@ def train(kind: str = "marl") -> str:
 
     episode = 0
     global_step = 0
+    if C.INIT_CKPT:
+        init = torch.load(C.INIT_CKPT, map_location=device)
+        if init.get("critic_input") != critic_input or init.get("num_agents") != env.num_agents:
+            raise ValueError(f"FAIR_TSC_INIT_CKPT does not match this run: {C.INIT_CKPT}")
+        actor.load_state_dict(init["actor"])
+        critic.load_state_dict(init["critic"])
+        episode, global_step = int(init["episode"]), int(init["global_step"])
+        for _ in range(episode):          # continue the omega sequence of this seed
+            sampler.sample()
+        print(f"[{name}] warm start from {C.INIT_CKPT} (episode {episode}, step {global_step})")
     try:
         while global_step < C.TOTAL_STEPS:
             omega = sampler.sample()
