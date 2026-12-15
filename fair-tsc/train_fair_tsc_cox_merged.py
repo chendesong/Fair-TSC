@@ -276,7 +276,7 @@ def train(kind: str = "marl") -> str:
     episode = 0
     global_step = 0
     if C.INIT_CKPT:
-        init = torch.load(C.INIT_CKPT, map_location=device)
+        init = torch.load(C.INIT_CKPT, map_location=device, weights_only=False)
         if init.get("critic_input") != critic_input or init.get("num_agents") != env.num_agents:
             raise ValueError(f"FAIR_TSC_INIT_CKPT does not match this run: {C.INIT_CKPT}")
         actor.load_state_dict(init["actor"])
