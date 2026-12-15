@@ -69,6 +69,13 @@ if FAIRNESS_TYPE not in _FAIRNESS_TYPES:
 # proportional (12-14): training reward of intersection i becomes -log(1 + person queue_i).
 SUFF_PED_LINE = float(os.environ.get("FAIR_TSC_SUFF_PED_LINE", "40.0"))
 SUFF_VEH_LINE = float(os.environ.get("FAIR_TSC_SUFF_VEH_LINE", "90.0"))
+# Native line (12-15): the pedestrian line follows each intersection's own waiting under pi_NC in the same scenario,
+#   line_i = SUFF_PED_LINE * n_i / mean_j n_j,  n_i = 90th percentile over the episode of the longest pedestrian wait
+#   at intersection i under pi_NC, clipped to SUFF_PED_LINE * [SUFF_NATIVE_MIN, SUFF_NATIVE_MAX].
+#   The network average of the line stays near SUFF_PED_LINE.  Needs FAIR_TSC_NC_DIR with eval/steps records.
+SUFF_NATIVE = os.environ.get("FAIR_TSC_SUFF_NATIVE", "0") == "1"
+SUFF_NATIVE_MIN = float(os.environ.get("FAIR_TSC_SUFF_NATIVE_MIN", "0.5"))
+SUFF_NATIVE_MAX = float(os.environ.get("FAIR_TSC_SUFF_NATIVE_MAX", "1.5"))
 # minimax / sufficiency cost and credit are divided by COST_REF (pure MAPPO's value of the same cost),
 # so the target is a fraction of MAPPO (for minimax: FAIR_TSC_MINIMAX_C_TARGET).
 COST_REF = float(os.environ.get("FAIR_TSC_COST_REF", "1.0"))

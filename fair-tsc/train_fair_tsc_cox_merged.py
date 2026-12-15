@@ -47,6 +47,7 @@ from fairness import (
     minimax_credit,
     jain_credit,
     sufficiency_credit,
+    native_ped_lines,
     onesided_sacrifice_credit,
     per_agent_theil_credit,
     normalize_advantages,
@@ -69,7 +70,7 @@ def method_name(kind: str) -> str:
         "sacrifice_theil": "fair_tsc",
         "abs_queue": "absq",
         "minimax": "minimax",
-        "sufficiency": "suff" if C.SUFF_VEH_LINE > 0 else "suffped",
+        "sufficiency": ("suffnat" if C.SUFF_NATIVE else "suff") if C.SUFF_VEH_LINE > 0 else "suffped",
         "proportional": "propfair",
         "jain": "jain",
         "wait_sq": "waitsq",
@@ -179,10 +180,12 @@ def train(kind: str = "marl") -> str:
     opt_c = torch.optim.Adam(critic.parameters(), lr=C.CRITIC_LR)
 
     fair_type = "none" if kind == "ippo" else C.FAIRNESS_TYPE
+    if C.SUFF_NATIVE and (fair_type != "sufficiency" or not C.NC_DIR):
+        raise ValueError("FAIR_TSC_SUFF_NATIVE=1 needs FAIR_TSC_FAIRNESS_TYPE=sufficiency and FAIR_TSC_NC_DIR")
     nc = None
     if C.NC_DIR and kind != "ippo":
         nc = NCReference(C.NC_DIR, env.agent_ids, n_step)
-        if fair_type in {"sacrifice_theil", "sacrifice_onesided"}:
+        if fair_type in {"sacrifice_theil", "sacrifice_onesided"} or C.SUFF_NATIVE:
             nc.require(sampler.pool)   # common random numbers: every train omega
     pid = None
     if fair_type in {"sacrifice_theil", "minimax", "sufficiency", "jain", "sacrifice_onesided"} and C.LAMBDA_MODE == "pid":
@@ -334,8 +337,12 @@ def train(kind: str = "marl") -> str:
                 fair["cost"] = fair["cost"] / C.COST_REF
                 fair["gamma_t"] = fair["gamma_t"] / C.COST_REF
             elif fair_type == "sufficiency":
+                ped_line = C.SUFF_PED_LINE
+                if C.SUFF_NATIVE:
+                    ped_line = native_ped_lines(nc.measure(omega.omega_id, "ped_wait_max"), C.SUFF_PED_LINE,
+                                                C.SUFF_NATIVE_MIN, C.SUFF_NATIVE_MAX)
                 fair = sufficiency_credit(rec.measures["ped_wait_max"], rec.measures["veh_wait_max"],
-                                          C.STEPS_PER_CYCLE, C.SUFF_PED_LINE, C.SUFF_VEH_LINE)
+                                          C.STEPS_PER_CYCLE, ped_line, C.SUFF_VEH_LINE)
                 fair["cost"] = fair["cost"] / C.COST_REF
                 fair["gamma_tn"] = fair["gamma_tn"] / C.COST_REF
             pid_stats = {"lambda_fair": 0.0}

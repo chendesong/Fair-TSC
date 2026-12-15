@@ -184,19 +184,26 @@ def sufficiency_credit(
     ped_wait_max_tn: np.ndarray,
     veh_wait_max_tn: np.ndarray,
     steps_per_cycle: int,
-    ped_line: float,
+    ped_line,
     veh_line: float,
 ) -> Dict[str, np.ndarray]:
     """Sufficientarian cost (12-14): waiting above the line, per intersection and step,
         e_i(t) = [w^p_i(t) - ped_line]_+ / ped_line + [w^v_i(t) - veh_line]_+ / veh_line
     (w = longest wait at the intersection; a line <= 0 switches the term off).
+    ped_line may be one number or one line per intersection ([N], all > 0).
     cost = mean over i and t.  Per-intersection temporal credit: the part of the
     intersection's cost that arises from the current cycle onward,
         Gamma_i(t) = (1/T) sum_{s >= first step of cycle m(t)} e_i(s).
     """
     pw = np.asarray(ped_wait_max_tn, dtype=np.float64)
     vw = np.asarray(veh_wait_max_tn, dtype=np.float64)
-    ped = np.clip(pw - ped_line, 0.0, None) / ped_line if ped_line > 0 else np.zeros_like(pw)
+    pl = np.asarray(ped_line, dtype=np.float64)
+    if pl.ndim == 0:
+        ped = np.clip(pw - pl, 0.0, None) / pl if pl > 0 else np.zeros_like(pw)
+    else:
+        if pl.shape != (pw.shape[1],) or not (pl > 0).all():
+            raise ValueError("per-intersection ped_line must be [N] and positive")
+        ped = np.clip(pw - pl[None, :], 0.0, None) / pl[None, :]
     veh = np.clip(vw - veh_line, 0.0, None) / veh_line if veh_line > 0 else np.zeros_like(vw)
     e = ped + veh
     n_step = e.shape[0]
@@ -216,6 +223,17 @@ def sufficiency_credit(
         "ped_cost": float(ped.mean()),
         "veh_cost": float(veh.mean()),
     }
+
+
+def native_ped_lines(nc_ped_wait_max_tn: np.ndarray, base_line: float, lo: float, hi: float) -> np.ndarray:
+    """Pedestrian line per intersection from its waiting under pi_NC (12-15):
+        line_i = base_line * n_i / mean_j n_j,  n_i = 90th percentile over steps of the longest wait,
+    clipped to base_line * [lo, hi].  All n_i = 0 gives base_line everywhere."""
+    n = np.percentile(np.asarray(nc_ped_wait_max_tn, dtype=np.float64), 90, axis=0)
+    m = float(n.mean())
+    if m <= 0:
+        return np.full(n.shape, float(base_line))
+    return np.clip(base_line * n / m, base_line * lo, base_line * hi)
 
 
 # ── Intra-intersection fairness (12-12: phases share one cycle) ──────

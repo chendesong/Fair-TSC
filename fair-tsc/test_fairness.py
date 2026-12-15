@@ -197,3 +197,17 @@ def test_sufficiency_credit():
     # a line of 0 switches the term off
     assert np.isclose(sufficiency_credit(pw, vw, spc, 40.0, 0.0)["veh_cost"], 0.0)
 
+
+
+def test_native_ped_lines():
+    """Per-intersection pedestrian line from pi_NC waiting; sufficiency cost with one line per intersection (12-15)."""
+    from fairness import native_ped_lines, sufficiency_credit
+    nc = np.zeros((10, 3)); nc[:, 0] = 20; nc[:, 1] = 40; nc[:, 2] = 300
+    L = native_ped_lines(nc, 40.0, 0.5, 1.5)                 # 40 * n / 120 = 6.7, 13.3, 100 -> clipped
+    assert np.allclose(L, [20.0, 20.0, 60.0])
+    assert np.allclose(native_ped_lines(np.zeros((4, 2)), 40.0, 0.5, 1.5), 40.0)
+    pw = np.full((6, 3), 50.0); vw = np.zeros((6, 3))
+    out = sufficiency_credit(pw, vw, 3, L, 90.0)
+    assert np.allclose(out["per_agent"], [1.5, 1.5, 0.0])
+    assert np.isclose(sufficiency_credit(pw, vw, 3, np.full(3, 40.0), 90.0)["cost"],
+                      sufficiency_credit(pw, vw, 3, 40.0, 90.0)["cost"])

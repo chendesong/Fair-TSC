@@ -66,6 +66,18 @@ class NCReference:
             self._cache[omega_id] = arr
         return self._cache[omega_id]
 
+    def measure(self, omega_id: int, key: str) -> np.ndarray:
+        """Per-step measure of the pi_NC episode ([T, N]) from <nc_dir>/eval/steps (written by record_nc_reference.py)."""
+        path = os.path.join(self.nc_dir, "eval", "steps", f"omega_{int(omega_id):03d}.npz")
+        with np.load(path, allow_pickle=False) as z:
+            ids = [str(a) for a in z["agent_ids"]]
+            if ids != self.agent_ids:
+                raise ValueError(f"NC steps {omega_id}: agent order {ids} != {self.agent_ids}")
+            arr = np.asarray(z[key], dtype=np.float64)
+        if arr.shape != (self.n_steps, len(self.agent_ids)):
+            raise ValueError(f"NC steps {omega_id}: shape {arr.shape} != {(self.n_steps, len(self.agent_ids))}")
+        return arr
+
     def meta(self, omega_id: int) -> Optional[Dict]:
         with np.load(record_path(self.nc_dir, omega_id), allow_pickle=False) as z:
             return json.loads(str(z["meta"]))
