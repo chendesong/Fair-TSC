@@ -44,7 +44,7 @@ MANIFEST = os.environ.get(
     "FAIR_TSC_MANIFEST",
     os.path.join(BASE_DIR, "nets/4x4grid/real_split/manifest.csv"),
 )
-SCENARIO_TAG = "4x4_nyc_real"
+SCENARIO_TAG = os.environ.get("FAIR_TSC_SCENARIO_TAG", "4x4_nyc_real")
 
 
 # ── Training mode switches (change list 1.17) ────────────────────────
