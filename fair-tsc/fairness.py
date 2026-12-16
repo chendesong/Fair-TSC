@@ -231,6 +231,40 @@ def excess_credit(e_tn: np.ndarray, steps_per_cycle: int) -> Dict[str, np.ndarra
     }
 
 
+def phase_sufficiency_excess(ped_wait_max_tn, ph_wait_max_tnp, ped_line, veh_line: float) -> np.ndarray:
+    """Sufficiency at phase scale, e_i(t) [T, N]: the pedestrian phase's longest wait over the pedestrian line plus,
+    for each vehicle phase (NS, EW), its longest wait over the vehicle line; each relative to its line."""
+    pl = np.broadcast_to(np.asarray(ped_line, dtype=np.float64), np.asarray(ped_wait_max_tn).shape[1:])
+    e = np.maximum(np.asarray(ped_wait_max_tn, dtype=np.float64) - pl, 0.0) / pl
+    if veh_line > 0:
+        e = e + (np.maximum(np.asarray(ph_wait_max_tnp, dtype=np.float64)[:, :, :2] - veh_line, 0.0) / veh_line).sum(axis=2)
+    return e
+
+
+def person_jain_credit(wait_n_tn, wait_s1_tn, wait_s2_tn, steps_per_cycle: int) -> Dict[str, np.ndarray]:
+    """Equal outcome at person scale: cost = 1 - Jain index of all individual waiting times (every waiting vehicle
+    and pedestrian at every step, pooled over the network), with its prefix (temporal) credit."""
+    arr = np.stack([np.asarray(x, dtype=np.float64).sum(axis=1) for x in (wait_n_tn, wait_s1_tn, wait_s2_tn)], axis=1)
+
+    def cost(prefix_sum: np.ndarray, n_m: int) -> float:
+        n, s1, s2 = prefix_sum
+        return 0.0 if n <= 0 or s2 <= 0 else 1.0 - float(s1 ** 2 / (n * s2))
+
+    out = _prefix_credit(arr, steps_per_cycle, cost)
+    out["cost"] = out["episode_cost"]
+    return out
+
+
+def person_worst_excess(wait_max_tn) -> np.ndarray:
+    """Max-min at person scale, e_i(t) [T, N]: the longest individual wait in the network at step t, booked to the
+    intersection that holds it (times N, so the mean over intersections is that longest wait)."""
+    w = np.asarray(wait_max_tn, dtype=np.float64)
+    e = np.zeros_like(w)
+    j = w.argmax(axis=1)
+    e[np.arange(w.shape[0]), j] = w.max(axis=1) * w.shape[1]
+    return e
+
+
 def native_ped_lines(nc_ped_wait_max_tn: np.ndarray, base_line: float, lo: float, hi: float) -> np.ndarray:
     """Pedestrian line per intersection from its waiting under pi_NC (12-15):
         line_i = base_line * n_i / mean_j n_j,  n_i = 90th percentile over steps of the longest wait,
@@ -286,8 +320,12 @@ def phase_intra(mean_waits_p: np.ndarray, eps: float = 1e-6, metric: str = "thei
     the mean count (one-sided Theil); worst: max / mean - 1."""
     w = np.asarray(mean_waits_p, dtype=np.float64)
     w = np.maximum(w[np.isfinite(w)], 0.0) + eps
+    if metric == "max":                      # max-min at phase scale: the worst phase's value itself (s per person)
+        return float(w.max() - eps) if w.size else 0.0
     if w.size < 2:
         return 0.0
+    if metric == "jain":                     # equal outcome at phase scale: 1 - Jain index
+        return 1.0 - float(w.sum() ** 2 / (w.size * (w ** 2).sum()))
     if metric == "theil":
         return theil_t_index(w - eps, eps=eps)
     r = w / w.mean()

@@ -53,6 +53,9 @@ from fairness import (
     per_agent_theil_credit,
     normalize_advantages,
     sacrifice_theil_credit,
+    person_jain_credit,
+    person_worst_excess,
+    phase_sufficiency_excess,
 )
 from nc_reference import NCReference
 from networks import SharedActor, SharedCritic
@@ -66,14 +69,18 @@ from sumo_env import FairTSCEnv
 def method_name(kind: str) -> str:
     if kind == "ippo":
         return "ippo"
+    _SC = {"inter": "", "phase": "phase", "person": "per"}[C.SCALE]
     base = {
         "none": "mappo",
         "sacrifice_theil": "fair_tsc",
         "abs_queue": "absq",
-        "minimax": "minimax",
-        "sufficiency": ("suffper" if C.SUFF_PERSON else "suff") + ("nat" if C.SUFF_NATIVE else "") if C.SUFF_VEH_LINE > 0 else "suffped",
+        "minimax": "minimax" + _SC,
+        "sufficiency": ("suffper" if C.SUFF_PERSON or C.SCALE == "person" else "suff" + _SC) + ("nat" if C.SUFF_NATIVE else "")
+                       if C.SUFF_VEH_LINE > 0 else "suffped",
         "proportional": "propfair",
-        "jain": "jain",
+        "jain": "jain" + _SC,
+        "prior_sq": "prior" + C.SCALE,
+        "util_wait": "util" + C.SCALE,
         "wait_sq": "waitsq",
         "sacrifice_onesided": "sacone",
     }[C.FAIRNESS_TYPE]
@@ -102,6 +109,10 @@ def check_settings(kind: str) -> None:
         raise ValueError("Fair-TSC needs FAIR_TSC_NC_DIR (NC records from record_nc_reference.py)")
     if C.FAIRNESS_TYPE == "sacrifice_theil" and not C.T_REF > 0:
         raise ValueError("FAIR_TSC_T_REF must be > 0 (1 = raw T_inter)")
+    if C.FAIRNESS_TYPE == "prior_sq" and C.SCALE == "person":
+        raise ValueError("prior_sq at person scale is FAIR_TSC_FAIRNESS_TYPE=wait_sq")
+    if C.FAIRNESS_TYPE == "util_wait" and C.SCALE == "inter":
+        raise ValueError("util_wait needs FAIR_TSC_SCALE phase or person (inter = pure MAPPO)")
     if C.INTRA_FAIR and C.CREDIT not in {"temporal", "none"}:
         raise ValueError("FAIR_TSC_INTRA needs FAIR_TSC_CREDIT temporal or none")
 
@@ -200,6 +211,12 @@ def train(kind: str = "marl") -> str:
             ema_beta=C.PID_EMA_BETA,
         )
     abs_sigma = C.ABS_QUEUE_SIGMA if fair_type == "abs_queue" else None
+    shape = None
+    if fair_type == "prior_sq":
+        shape = ("inter_sq" if C.SCALE == "inter" else "phase_sq", C.SHAPE_COEF)
+    elif fair_type == "util_wait":
+        shape = ("wait_sum" if C.SCALE == "person" else "phase_wait", C.SHAPE_COEF)
+    suff_person = C.SUFF_PERSON or C.SCALE == "person"
     use_suff2 = C.SUFF_EXTRA and fair_type not in {"none", "sufficiency"}
     pid_suff = None
     if use_suff2:
@@ -297,7 +314,7 @@ def train(kind: str = "marl") -> str:
             if C.SUFF_NATIVE:
                 ped_line = native_ped_lines(nc.measure(omega.omega_id, "ped_wait_max"), C.SUFF_PED_LINE,
                                             C.SUFF_NATIVE_MIN, C.SUFF_NATIVE_MAX)
-            if C.SUFF_PERSON and fair_type == "sufficiency":
+            if suff_person and fair_type == "sufficiency":
                 env.set_over_lines(ped_line, C.SUFF_VEH_LINE)
             rec = run_episode(
                 env, actor, omega, device,
@@ -305,7 +322,8 @@ def train(kind: str = "marl") -> str:
                 abs_queue_sigma=abs_sigma, phase_wait=measure_intra,
                 log_reward=(fair_type == "proportional"),
                 wait_sq_sigma=C.WAIT_SQ_SIGMA if fair_type == "wait_sq" else None,
-                measure="detailed" if (fair_type == "sufficiency" or use_suff2) else "none",
+                measure="detailed" if (fair_type in {"sufficiency", "jain", "minimax"} or use_suff2) else "none",
+                shape=shape,
             )
             if rec.n_steps != n_step:
                 raise RuntimeError(f"episode had {rec.n_steps} steps, expected {n_step}")
@@ -335,16 +353,28 @@ def train(kind: str = "marl") -> str:
                 fair = onesided_sacrifice_credit(nc.rewards(omega.omega_id), rec.raw_rewards, C.STEPS_PER_CYCLE, C.SAC_TOL)
                 fair["cost"] = fair["cost"] / C.COST_REF
                 fair["gamma_tn"] = fair["gamma_tn"] / C.COST_REF
-            elif fair_type == "minimax":
-                fair = minimax_credit(-rec.raw_rewards, C.STEPS_PER_CYCLE)
+            elif fair_type in {"minimax", "jain"}:
+                M = rec.measures
+                if C.SCALE == "phase":       # the 3 phases of the same intersection, per-intersection credit
+                    fair = intra_theil_credit(M["phase_wait_sum"], M["phase_wait_cnt"], C.STEPS_PER_CYCLE, C.THEIL_EPS,
+                                              "max" if fair_type == "minimax" else "jain", "wait", C.PSI_OCC)
+                elif C.SCALE == "person" and fair_type == "minimax":
+                    fair = excess_credit(person_worst_excess(M["wait_max"]), C.STEPS_PER_CYCLE)
+                elif C.SCALE == "person":
+                    fair = person_jain_credit(M["wait_n"], M["wait_s1"], M["wait_s2"], C.STEPS_PER_CYCLE)
+                elif fair_type == "minimax":
+                    fair = minimax_credit(-rec.raw_rewards, C.STEPS_PER_CYCLE)
+                else:
+                    fair = jain_credit(-rec.raw_rewards, C.STEPS_PER_CYCLE)
                 fair["cost"] = fair["cost"] / C.COST_REF
-                fair["gamma_t"] = fair["gamma_t"] / C.COST_REF
-            elif fair_type == "jain":
-                fair = jain_credit(-rec.raw_rewards, C.STEPS_PER_CYCLE)
-                fair["cost"] = fair["cost"] / C.COST_REF
-                fair["gamma_t"] = fair["gamma_t"] / C.COST_REF
+                for k in ("gamma_t", "gamma_tn"):
+                    if k in fair:
+                        fair[k] = fair[k] / C.COST_REF
             elif fair_type == "sufficiency":
-                if C.SUFF_PERSON:
+                if C.SCALE == "phase":
+                    fair = excess_credit(phase_sufficiency_excess(rec.measures["ped_wait_max"], rec.measures["ph_wait_max"],
+                                                                  ped_line, C.SUFF_VEH_LINE), C.STEPS_PER_CYCLE)
+                elif suff_person:
                     fair = excess_credit(rec.measures["ped_over_sum"] + rec.measures["veh_over_sum"], C.STEPS_PER_CYCLE)
                 else:
                     fair = sufficiency_credit(rec.measures["ped_wait_max"], rec.measures["veh_wait_max"],
@@ -361,7 +391,7 @@ def train(kind: str = "marl") -> str:
                 else:
                     lam = float(C.FIXED_LAMBDA)
                     pid_stats = {"lambda_fair": lam}
-                if fair_type in {"sufficiency", "sacrifice_onesided"}:
+                if "gamma_tn" in fair:
                     credit = np.asarray(fair["gamma_tn"], dtype=np.float32)       # [T, N], per intersection
                 else:
                     credit = credit_per_step(fair, C.CREDIT, rec.n_steps)

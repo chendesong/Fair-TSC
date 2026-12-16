@@ -316,6 +316,46 @@ class FairTSCEnv:
                 veh_out[i] = sum(max(float(sumo.vehicle.getWaitingTime(v)) - vl, 0.0) for v in ts._get_veh_list()) / vl
         return {"ped_over_sum": ped_out, "veh_over_sum": veh_out}
 
+    def person_wait_snapshot(self) -> Dict[str, np.ndarray]:
+        """Individual waiting times (s) of the waiting vehicles and pedestrians, per intersection [N]:
+        wait_n (how many wait), wait_s1 (sum), wait_s2 (sum of squares), wait_max (longest);
+        and per phase NS, EW, PED [N, 3]: ph_wait_n, ph_wait_s1, ph_wait_max."""
+        n = self.num_agents
+        out = {k: np.zeros(n, dtype=np.float64) for k in ("wait_n", "wait_s1", "wait_s2", "wait_max")}
+        out.update({k: np.zeros((n, 3), dtype=np.float64) for k in ("ph_wait_n", "ph_wait_s1", "ph_wait_max")})
+        sumo = self.traffic_signal(self.agent_ids[0]).sumo
+        ped_w: Dict[str, List[float]] = {}
+        for pid in sumo.person.getIDList():
+            edge = sumo.person.getNextEdge(pid)
+            if not edge.startswith(":"):
+                continue
+            w = float(sumo.person.getWaitingTime(pid))
+            if w > 0 and sumo.person.getSpeed(pid) < 0.1:
+                ped_w.setdefault(edge, []).append(w)
+        for i, a in enumerate(self.agent_ids):
+            ts = self.traffic_signal(a)
+            vw = {v: float(sumo.vehicle.getWaitingTime(v)) for v in ts._get_veh_list()}
+            pw = [w for c in ts.crossing_ids for w in ped_w.get(c, [])]
+            allw = np.asarray([w for w in vw.values() if w > 0] + pw, dtype=np.float64)
+            if allw.size:
+                out["wait_n"][i], out["wait_s1"][i] = allw.size, allw.sum()
+                out["wait_s2"][i], out["wait_max"][i] = float((allw ** 2).sum()), allw.max()
+            groups = [list(g) for g in self._vehicle_phase_lanes(a, ts)[:2]]
+            for p, lanes in enumerate(groups):
+                ws = []
+                for lane in lanes:
+                    for v in sumo.lane.getLastStepVehicleIDs(lane):
+                        w = vw.get(v)
+                        if w is None:
+                            w = float(sumo.vehicle.getWaitingTime(v))
+                        if w > 0:
+                            ws.append(w)
+                if ws:
+                    out["ph_wait_n"][i, p], out["ph_wait_s1"][i, p], out["ph_wait_max"][i, p] = len(ws), sum(ws), max(ws)
+            if pw:
+                out["ph_wait_n"][i, 2], out["ph_wait_s1"][i, 2], out["ph_wait_max"][i, 2] = len(pw), sum(pw), max(pw)
+        return out
+
     def wait_sq_snapshot(self, ref: float) -> np.ndarray:
         """Per intersection: sum over waiting vehicles and waiting pedestrians of (waiting time / ref)^2."""
         out = np.zeros(self.num_agents, dtype=np.float64)
@@ -379,6 +419,7 @@ class FairTSCEnv:
                 out["veh_wait_max"][i] = vw
         if detailed:
             out.update(self.phase_wait_snapshot())
+            out.update(self.person_wait_snapshot())
             if getattr(self, "_over_lines", None) is not None:
                 out.update(self.wait_over_snapshot())
         return out

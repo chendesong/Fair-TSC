@@ -53,6 +53,28 @@ def _critic_batch(env, obs, critic_input: str, device):
     raise ValueError(critic_input)
 
 
+def shaped_reward(raw: np.ndarray, snap, kind: str, coef: float, dt: float) -> np.ndarray:
+    """Training reward of the scale grid (12-16), per intersection [N]; raw = -(person queue).
+
+    inter_sq   : raw - coef * (person queue of the intersection)^2
+    phase_sq   : raw - coef * sum over NS, EW, PED of (person queue of the phase)^2
+    wait_sum   : -coef * sum of the individual waiting times (replaces the queue reward)
+    phase_wait : -coef * sum over the phases of the mean waiting time per waiting person (replaces the queue reward)
+    """
+    if kind == "inter_sq":
+        return raw - coef * raw ** 2
+    if kind == "phase_sq":
+        q = np.asarray(snap["phase_wait_sum"], dtype=np.float64) / dt
+        q = q * np.asarray([C.PSI_OCC, C.PSI_OCC, 1.0])
+        return raw - coef * (q ** 2).sum(axis=1)
+    if kind == "wait_sum":
+        return -coef * np.asarray(snap["wait_s1"], dtype=np.float64)
+    if kind == "phase_wait":
+        s, c = np.asarray(snap["ph_wait_s1"], dtype=np.float64), np.asarray(snap["ph_wait_n"], dtype=np.float64)
+        return -coef * np.divide(s, c, out=np.zeros_like(s), where=c > 0).sum(axis=1)
+    raise ValueError(f"unknown reward shape {kind!r}")
+
+
 def run_episode(
     env,
     actor,
@@ -70,6 +92,7 @@ def run_episode(
     wait_sq_sigma: Optional[float] = None,
     measure: str = "none",
     phase_wait: bool = False,
+    shape: Optional[tuple] = None,
     stop_when_empty_after: Optional[int] = None,
 ) -> EpisodeRecord:
     """Run one full episode of ``actor`` on ``omega``.
@@ -92,6 +115,8 @@ def run_episode(
     wait_sq_sigma : individual waits, training reward becomes R_i - sigma * sum over the waiting
                vehicles and pedestrians of intersection i of (wait / WAIT_SQ_REF)^2.
     """
+    if shape is not None:
+        measure = "detailed"
     obs = env.reset(omega=omega)
     injector = None
     if violations:
@@ -142,6 +167,8 @@ def run_episode(
             train_r = -float(C.REWARD_SCALE) * np.log1p(np.maximum(-raw, 0.0))
         if wait_sq_sigma is not None:
             train_r = raw - float(wait_sq_sigma) * env.wait_sq_snapshot(C.WAIT_SQ_REF)
+        if shape is not None:
+            train_r = shaped_reward(raw, snap, shape[0], float(shape[1]), float(env.delta_time))
         raw_rows.append(raw)
         train_rows.append(train_r)
 

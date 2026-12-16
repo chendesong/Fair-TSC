@@ -211,3 +211,31 @@ def test_native_ped_lines():
     assert np.allclose(out["per_agent"], [1.5, 1.5, 0.0])
     assert np.isclose(sufficiency_credit(pw, vw, 3, np.full(3, 40.0), 90.0)["cost"],
                       sufficiency_credit(pw, vw, 3, 40.0, 90.0)["cost"])
+
+
+def test_scale_grid():
+    from fairness import (excess_credit, intra_theil_credit, person_jain_credit, person_worst_excess,
+                          phase_intra, phase_sufficiency_excess)
+    rng = np.random.default_rng(3)
+    T, N, spc = 36, 4, 9
+    assert abs(phase_intra(np.array([30.0, 30.0, 30.0]), metric="jain")) < 1e-9
+    assert np.isclose(phase_intra(np.array([10.0, 20.0, 60.0]), metric="jain"), 1 - 90.0 ** 2 / (3 * 4100.0), atol=1e-6)
+    assert np.isclose(phase_intra(np.array([10.0, np.nan, 60.0]), metric="max"), 60.0, atol=1e-5)
+    ws, wc = rng.uniform(0, 50, (T, N, 3)), rng.integers(0, 4, (T, N, 3)).astype(float)
+    for metric in ("jain", "max"):
+        out = intra_theil_credit(ws, wc, spc, 1e-6, metric, "wait", 1.5)
+        assert out["gamma_tn"].shape == (T, N) and np.allclose(out["gamma_tn"][:spc], out["per_agent"][None, :])
+    ped, ph = rng.uniform(0, 80, (T, N)), rng.uniform(0, 150, (T, N, 3))
+    e = phase_sufficiency_excess(ped, ph, 40.0, 90.0)
+    ref = np.maximum(ped - 40, 0) / 40 + np.maximum(ph[:, :, 0] - 90, 0) / 90 + np.maximum(ph[:, :, 1] - 90, 0) / 90
+    np.testing.assert_allclose(e, ref)
+    wmax = rng.uniform(0, 100, (T, N))
+    out = excess_credit(person_worst_excess(wmax), spc)
+    assert np.isclose(out["cost"], wmax.max(axis=1).mean())
+    n, s1 = rng.integers(1, 9, (T, N)).astype(float), rng.uniform(10, 300, (T, N))
+    s2 = s1 ** 2 / n * rng.uniform(1.0, 2.0, (T, N))
+    out = person_jain_credit(n, s1, s2, spc)
+    assert np.isclose(out["cost"], 1 - s1.sum() ** 2 / (n.sum() * s2.sum())) and out["gamma_t"].shape == (T,)
+    assert abs(person_jain_credit(n, 5.0 * n, 25.0 * n, spc)["cost"]) < 1e-12
+
+

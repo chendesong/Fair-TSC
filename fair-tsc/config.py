@@ -58,8 +58,12 @@ FAIRNESS_TYPE = os.environ.get("FAIR_TSC_FAIRNESS_TYPE", "sacrifice_theil").lowe
 #   jain            : equal outcome, cost = 1 - Jain index of the intersections' mean person queue, PID
 #   wait_sq         : individual waits (first come first served proxy), reward term
 #                     -WAIT_SQ_SIGMA * sum over waiting vehicles and pedestrians of (wait / WAIT_SQ_REF)^2
+#   prior_sq        : prioritarian at SCALE inter / phase, reward term -SHAPE_COEF * sum over units of (person queue)^2
+#                     (SCALE person = wait_sq)
+#   util_wait       : utilitarian on waiting time, the reward is replaced by -SHAPE_COEF * (SCALE person: sum of the
+#                     individual waiting times; SCALE phase: sum over the phases of the mean waiting time per waiting person)
 _FAIRNESS_TYPES = {"none", "sacrifice_theil", "abs_queue", "minimax", "sufficiency", "proportional", "jain", "wait_sq",
-                   "sacrifice_onesided"}
+                   "sacrifice_onesided", "prior_sq", "util_wait"}
 if FAIRNESS_TYPE not in _FAIRNESS_TYPES:
     raise ValueError(f"FAIR_TSC_FAIRNESS_TYPE must be one of: {sorted(_FAIRNESS_TYPES)}")
 # sufficiency (12-14): waiting above a line is the cost, per intersection and step
@@ -78,6 +82,19 @@ SUFF_NATIVE = os.environ.get("FAIR_TSC_SUFF_NATIVE", "0") == "1"
 #   e_i(t) = sum over waiting pedestrians of [w - line_i]_+ / line_i + sum over waiting vehicles of [w - SUFF_VEH_LINE]_+ / SUFF_VEH_LINE,
 #   instead of only the longest wait at the intersection.  Works with a fixed or a native pedestrian line.
 SUFF_PERSON = os.environ.get("FAIR_TSC_SUFF_PERSON", "0") == "1"
+# Scale grid (12-16): the unit a fairness notion compares, for sufficiency / jain / minimax / prior_sq / util_wait.
+#   inter  : the 16 intersections (one number per intersection)
+#   phase  : the 3 phases (NS, EW, PED) of the same intersection
+#   person : every waiting vehicle and pedestrian
+# sufficiency  phase : [longest ped wait - line]_+ / line + sum over NS, EW of [longest vehicle wait of the phase - line]_+ / line
+# jain         phase : mean_i (1 - Jain of the 3 phases' waiting time per person);  person : 1 - Jain of all individual
+#                      waiting times, pooled over the network and the steps
+# minimax      phase : mean_i max_p (waiting time per person of phase p);  person : mean over steps of the longest
+#                      individual wait in the network, charged to the intersection that holds it
+SCALE = os.environ.get("FAIR_TSC_SCALE", "inter").lower()
+if SCALE not in {"inter", "phase", "person"}:
+    raise ValueError("FAIR_TSC_SCALE must be inter, phase or person")
+SHAPE_COEF = float(os.environ.get("FAIR_TSC_SHAPE_COEF", "1.0"))
 SUFF_NATIVE_MIN = float(os.environ.get("FAIR_TSC_SUFF_NATIVE_MIN", "0.5"))
 SUFF_NATIVE_MAX = float(os.environ.get("FAIR_TSC_SUFF_NATIVE_MAX", "1.5"))
 # minimax / sufficiency cost and credit are divided by COST_REF (pure MAPPO's value of the same cost),
