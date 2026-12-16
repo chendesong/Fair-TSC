@@ -74,6 +74,10 @@ SUFF_VEH_LINE = float(os.environ.get("FAIR_TSC_SUFF_VEH_LINE", "90.0"))
 #   at intersection i under pi_NC, clipped to SUFF_PED_LINE * [SUFF_NATIVE_MIN, SUFF_NATIVE_MAX].
 #   The network average of the line stays near SUFF_PED_LINE.  Needs FAIR_TSC_NC_DIR with eval/steps records.
 SUFF_NATIVE = os.environ.get("FAIR_TSC_SUFF_NATIVE", "0") == "1"
+# Per person (12-16): the cost counts every waiting pedestrian and vehicle above the line,
+#   e_i(t) = sum over waiting pedestrians of [w - line_i]_+ / line_i + sum over waiting vehicles of [w - SUFF_VEH_LINE]_+ / SUFF_VEH_LINE,
+#   instead of only the longest wait at the intersection.  Works with a fixed or a native pedestrian line.
+SUFF_PERSON = os.environ.get("FAIR_TSC_SUFF_PERSON", "0") == "1"
 SUFF_NATIVE_MIN = float(os.environ.get("FAIR_TSC_SUFF_NATIVE_MIN", "0.5"))
 SUFF_NATIVE_MAX = float(os.environ.get("FAIR_TSC_SUFF_NATIVE_MAX", "1.5"))
 # minimax / sufficiency cost and credit are divided by COST_REF (pure MAPPO's value of the same cost),

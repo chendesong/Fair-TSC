@@ -282,6 +282,40 @@ class FairTSCEnv:
                 wcnt[i, p] = float(len(new))
         return {"phase_wait_sum": wsum, "phase_wait_cnt": wcnt}
 
+    def set_over_lines(self, ped_lines, veh_line: float) -> None:
+        """Lines for wait_over_snapshot: pedestrian line per intersection ([N] or one number), vehicle line (<= 0: off).
+        None switches the measure off."""
+        if ped_lines is None:
+            self._over_lines = None
+            return
+        self._over_lines = (np.asarray(ped_lines, dtype=np.float64), float(veh_line))
+
+    def wait_over_snapshot(self) -> Dict[str, np.ndarray]:
+        """Per intersection: sum over waiting pedestrians of [w - line_i]_+ / line_i (ped_over_sum) and
+        sum over waiting vehicles of [w - veh_line]_+ / veh_line (veh_over_sum)."""
+        pl, vl = self._over_lines
+        pl = np.broadcast_to(pl, (self.num_agents,))
+        ped_out = np.zeros(self.num_agents, dtype=np.float64)
+        veh_out = np.zeros(self.num_agents, dtype=np.float64)
+        ped_w: Dict[str, List[float]] = {}
+        sumo = None
+        for i, a in enumerate(self.agent_ids):
+            ts = self.traffic_signal(a)
+            if sumo is None:
+                sumo = ts.sumo
+                for pid in sumo.person.getIDList():
+                    edge = sumo.person.getNextEdge(pid)
+                    if not edge.startswith(":"):
+                        continue
+                    w = float(sumo.person.getWaitingTime(pid))
+                    if w > 0 and sumo.person.getSpeed(pid) < 0.1:
+                        ped_w.setdefault(edge, []).append(w)
+            line = float(pl[i])
+            ped_out[i] = sum(max(w - line, 0.0) for c in ts.crossing_ids for w in ped_w.get(c, [])) / line
+            if vl > 0:
+                veh_out[i] = sum(max(float(sumo.vehicle.getWaitingTime(v)) - vl, 0.0) for v in ts._get_veh_list()) / vl
+        return {"ped_over_sum": ped_out, "veh_over_sum": veh_out}
+
     def wait_sq_snapshot(self, ref: float) -> np.ndarray:
         """Per intersection: sum over waiting vehicles and waiting pedestrians of (waiting time / ref)^2."""
         out = np.zeros(self.num_agents, dtype=np.float64)
@@ -345,6 +379,8 @@ class FairTSCEnv:
                 out["veh_wait_max"][i] = vw
         if detailed:
             out.update(self.phase_wait_snapshot())
+            if getattr(self, "_over_lines", None) is not None:
+                out.update(self.wait_over_snapshot())
         return out
 
     def cycle_logs(self) -> Dict[str, List[dict]]:

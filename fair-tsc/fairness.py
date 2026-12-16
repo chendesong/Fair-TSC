@@ -205,7 +205,15 @@ def sufficiency_credit(
             raise ValueError("per-intersection ped_line must be [N] and positive")
         ped = np.clip(pw - pl[None, :], 0.0, None) / pl[None, :]
     veh = np.clip(vw - veh_line, 0.0, None) / veh_line if veh_line > 0 else np.zeros_like(vw)
-    e = ped + veh
+    out = excess_credit(ped + veh, steps_per_cycle)
+    out["ped_cost"] = float(ped.mean())
+    out["veh_cost"] = float(veh.mean())
+    return out
+
+
+def excess_credit(e_tn: np.ndarray, steps_per_cycle: int) -> Dict[str, np.ndarray]:
+    """Cost and per-intersection temporal credit of a per-step, per-intersection excess e_i(t) (see sufficiency_credit)."""
+    e = np.asarray(e_tn, dtype=np.float64)
     n_step = e.shape[0]
     spc = int(steps_per_cycle)
     if spc <= 0 or n_step % spc != 0:
@@ -220,8 +228,6 @@ def sufficiency_credit(
         "cost": float(per_agent.mean()),
         "per_agent": per_agent,
         "gamma_tn": gamma_tn.astype(np.float32),
-        "ped_cost": float(ped.mean()),
-        "veh_cost": float(veh.mean()),
     }
 
 

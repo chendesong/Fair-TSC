@@ -182,6 +182,13 @@ def evaluate(
             env.set_additional_sumo_cmd(
                 f"--tripinfo-output {trip_path} --tripinfo-output.write-unfinished true"
             )
+            if C.SUFF_PERSON:   # per-person excess over the line, recorded as ped_over_sum / veh_over_sum
+                pl = C.SUFF_PED_LINE
+                if C.SUFF_NATIVE:
+                    from fairness import native_ped_lines
+                    pl = native_ped_lines(nc.measure(o.omega_id, "ped_wait_max"), C.SUFF_PED_LINE,
+                                          C.SUFF_NATIVE_MIN, C.SUFF_NATIVE_MAX)
+                env.set_over_lines(pl, C.SUFF_VEH_LINE)
             rec = run_episode(env, actor, o, device, deterministic=deterministic, measure="detailed",
                               stop_when_empty_after=n_win if drain_max > 0 else None)
             env.close()   # flushes tripinfo; env is rebuilt on the next reset

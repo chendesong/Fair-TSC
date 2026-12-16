@@ -47,6 +47,7 @@ from fairness import (
     minimax_credit,
     jain_credit,
     sufficiency_credit,
+    excess_credit,
     native_ped_lines,
     onesided_sacrifice_credit,
     per_agent_theil_credit,
@@ -70,7 +71,7 @@ def method_name(kind: str) -> str:
         "sacrifice_theil": "fair_tsc",
         "abs_queue": "absq",
         "minimax": "minimax",
-        "sufficiency": ("suffnat" if C.SUFF_NATIVE else "suff") if C.SUFF_VEH_LINE > 0 else "suffped",
+        "sufficiency": ("suffper" if C.SUFF_PERSON else "suff") + ("nat" if C.SUFF_NATIVE else "") if C.SUFF_VEH_LINE > 0 else "suffped",
         "proportional": "propfair",
         "jain": "jain",
         "wait_sq": "waitsq",
@@ -292,6 +293,12 @@ def train(kind: str = "marl") -> str:
         while global_step < C.TOTAL_STEPS:
             omega = sampler.sample()
             buffer = RolloutBuffer(env.agent_ids, env.num_agents)
+            ped_line = C.SUFF_PED_LINE
+            if C.SUFF_NATIVE:
+                ped_line = native_ped_lines(nc.measure(omega.omega_id, "ped_wait_max"), C.SUFF_PED_LINE,
+                                            C.SUFF_NATIVE_MIN, C.SUFF_NATIVE_MAX)
+            if C.SUFF_PERSON and fair_type == "sufficiency":
+                env.set_over_lines(ped_line, C.SUFF_VEH_LINE)
             rec = run_episode(
                 env, actor, omega, device,
                 critic=critic, critic_input=critic_input, buffer=buffer,
@@ -337,12 +344,11 @@ def train(kind: str = "marl") -> str:
                 fair["cost"] = fair["cost"] / C.COST_REF
                 fair["gamma_t"] = fair["gamma_t"] / C.COST_REF
             elif fair_type == "sufficiency":
-                ped_line = C.SUFF_PED_LINE
-                if C.SUFF_NATIVE:
-                    ped_line = native_ped_lines(nc.measure(omega.omega_id, "ped_wait_max"), C.SUFF_PED_LINE,
-                                                C.SUFF_NATIVE_MIN, C.SUFF_NATIVE_MAX)
-                fair = sufficiency_credit(rec.measures["ped_wait_max"], rec.measures["veh_wait_max"],
-                                          C.STEPS_PER_CYCLE, ped_line, C.SUFF_VEH_LINE)
+                if C.SUFF_PERSON:
+                    fair = excess_credit(rec.measures["ped_over_sum"] + rec.measures["veh_over_sum"], C.STEPS_PER_CYCLE)
+                else:
+                    fair = sufficiency_credit(rec.measures["ped_wait_max"], rec.measures["veh_wait_max"],
+                                              C.STEPS_PER_CYCLE, ped_line, C.SUFF_VEH_LINE)
                 fair["cost"] = fair["cost"] / C.COST_REF
                 fair["gamma_tn"] = fair["gamma_tn"] / C.COST_REF
             pid_stats = {"lambda_fair": 0.0}
