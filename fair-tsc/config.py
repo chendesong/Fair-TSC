@@ -94,6 +94,11 @@ SUFF_VEH_LINE = float(os.environ.get("FAIR_TSC_SUFF_VEH_LINE", "90.0"))
 #   at intersection i under pi_NC, clipped to SUFF_PED_LINE * [SUFF_NATIVE_MIN, SUFF_NATIVE_MAX].
 #   The network average of the line stays near SUFF_PED_LINE.  Needs FAIR_TSC_NC_DIR with eval/steps records.
 SUFF_NATIVE = os.environ.get("FAIR_TSC_SUFF_NATIVE", "0") == "1"
+# What the native line follows: ped_wait_max (the intersection's longest pedestrian wait under pi_NC) or
+# ped_queue (12-16: how many pedestrians wait there under pi_NC; more people waiting -> longer line).
+SUFF_NATIVE_KEY = os.environ.get("FAIR_TSC_SUFF_NATIVE_KEY", "ped_wait_max")
+if SUFF_NATIVE_KEY not in {"ped_wait_max", "ped_queue"}:
+    raise ValueError("FAIR_TSC_SUFF_NATIVE_KEY must be ped_wait_max or ped_queue")
 # Per person (12-16): the cost counts every waiting pedestrian and vehicle above the line,
 #   e_i(t) = sum over waiting pedestrians of [w - line_i]_+ / line_i + sum over waiting vehicles of [w - SUFF_VEH_LINE]_+ / SUFF_VEH_LINE,
 #   instead of only the longest wait at the intersection.  Works with a fixed or a native pedestrian line.
@@ -229,6 +234,11 @@ _VIOL_PRESETS = {
 # vehicle is at least VIOL_GAP_S from the stop line (Koh & Wong 2014, 85th percentile rejected gap 6.3 s).
 VIOL_RED_B0 = float(os.environ.get("FAIR_TSC_VIOL_RED_B0", "-5.76"))
 VIOL_RED_B1 = float(os.environ.get("FAIR_TSC_VIOL_RED_B1", "0.102"))
+# Group size (12-16): the same model has a group-size term (pedestrians waiting together, negative: the more
+# people wait, the fewer cross on red).  logit += VIOL_GROUP_B * (g - 1), g = pedestrians waiting at the same
+# crosswalk now (1 = alone, the model without the term).  0 switches it off; -0.319 is the value read from the
+# Montreal model 1 (to be checked against the table of Brosseau et al. 2013).
+VIOL_GROUP_B = float(os.environ.get("FAIR_TSC_VIOL_GROUP_B", "0.0"))
 VIOL_IMMEDIATE_SHARE = float(os.environ.get("FAIR_TSC_VIOL_IMMEDIATE_SHARE", "0.138"))
 VIOL_GAP_S = float(os.environ.get("FAIR_TSC_VIOL_GAP_S", "6.3"))
 # yang2015_hetero (12-14): Table 4 "with heterogeneity": P 2.814, constant -6.548 (eta = exp(6.548 / 2.814)

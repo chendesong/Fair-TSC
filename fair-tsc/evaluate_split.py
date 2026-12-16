@@ -186,7 +186,7 @@ def evaluate(
                 pl = C.SUFF_PED_LINE
                 if C.SUFF_NATIVE:
                     from fairness import native_ped_lines
-                    pl = native_ped_lines(nc.measure(o.omega_id, "ped_wait_max"), C.SUFF_PED_LINE,
+                    pl = native_ped_lines(nc.measure(o.omega_id, C.SUFF_NATIVE_KEY), C.SUFF_PED_LINE,
                                           C.SUFF_NATIVE_MIN, C.SUFF_NATIVE_MAX)
                 env.set_over_lines(pl, C.SUFF_VEH_LINE)
             rec = run_episode(env, actor, o, device, deterministic=deterministic, measure="detailed",

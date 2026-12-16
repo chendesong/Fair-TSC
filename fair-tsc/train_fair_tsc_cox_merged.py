@@ -317,7 +317,7 @@ def train(kind: str = "marl") -> str:
             buffer = RolloutBuffer(env.agent_ids, env.num_agents)
             ped_line = C.SUFF_PED_LINE
             if C.SUFF_NATIVE:
-                ped_line = native_ped_lines(nc.measure(omega.omega_id, "ped_wait_max"), C.SUFF_PED_LINE,
+                ped_line = native_ped_lines(nc.measure(omega.omega_id, C.SUFF_NATIVE_KEY), C.SUFF_PED_LINE,
                                             C.SUFF_NATIVE_MIN, C.SUFF_NATIVE_MAX)
             if (suff_person and fair_type == "sufficiency") or (grid is not None and C.SCALE == "person" and C.GRID_ISM == "suff"):
                 env.set_over_lines(ped_line, C.SUFF_VEH_LINE)

@@ -255,14 +255,17 @@ class RiskEventInjector:
         return float(age)
 
     @staticmethod
-    def _red_probability(red_age: float) -> float:
-        return 1.0 / (1.0 + math.exp(-(float(C.VIOL_RED_B0) + float(C.VIOL_RED_B1) * max(float(red_age), 0.0))))
+    def _red_probability(red_age: float, group: int = 1) -> float:
+        z = float(C.VIOL_RED_B0) + float(C.VIOL_RED_B1) * max(float(red_age), 0.0)
+        z += float(C.VIOL_GROUP_B) * (max(int(group), 1) - 1)
+        return 1.0 / (1.0 + math.exp(-z))
 
     def _redlen_violators(self, ts, crossing_id: str, persons: Sequence[Tuple[str, float]], red_age: float):
         """Persons of one crosswalk that violate in this step; (count, largest intent probability, nan)."""
         dt = self._dt(ts)
         mixed = C.VIOL_MODEL == "mixed"
-        p_now = self._red_probability(red_age)
+        group = len(persons)                     # pedestrians waiting at this crosswalk now
+        p_now = self._red_probability(red_age, group)
         gap_ok = None
         n_viol, p_max = 0, 0.0
         for pid, wait in persons:
@@ -275,7 +278,7 @@ class RiskEventInjector:
             if mixed and self._common_uniform(0, f"type|{pid}") < float(C.VIOL_IMMEDIATE_SHARE):
                 intent = 1.0
             else:
-                p_arr = self._red_probability(max(red_age - wait, 0.0))
+                p_arr = self._red_probability(max(red_age - wait, 0.0), group)
                 intent = max(1.0 - (1.0 - p_now) / max(1.0 - p_arr, 1e-9), 0.0)
             p_max = max(p_max, intent)
             if self._common_uniform(arrival, f"redlen|{pid}") >= intent:
