@@ -54,6 +54,7 @@ from fairness import (
     normalize_advantages,
     sacrifice_theil_credit,
     person_jain_credit,
+    GridPenalty,
     person_worst_excess,
     phase_sufficiency_excess,
 )
@@ -79,6 +80,7 @@ def method_name(kind: str) -> str:
                        if C.SUFF_VEH_LINE > 0 else "suffped",
         "proportional": "propfair",
         "jain": "jain" + _SC,
+        "grid": "g" + C.GRID_ISM + C.SCALE,
         "prior_sq": "prior" + C.SCALE,
         "util_wait": "util" + C.SCALE,
         "wait_sq": "waitsq",
@@ -217,6 +219,9 @@ def train(kind: str = "marl") -> str:
     elif fair_type == "util_wait":
         shape = ("wait_sum" if C.SCALE == "person" else "phase_wait", C.SHAPE_COEF)
     suff_person = C.SUFF_PERSON or C.SCALE == "person"
+    grid = None
+    if fair_type == "grid":
+        grid = GridPenalty(C.GRID_ISM, C.SCALE, env.delta_time, C.PSI_OCC, C.GRID_LINE_INTER, C.GRID_LINE_PHASE)
     use_suff2 = C.SUFF_EXTRA and fair_type not in {"none", "sufficiency"}
     pid_suff = None
     if use_suff2:
@@ -314,7 +319,7 @@ def train(kind: str = "marl") -> str:
             if C.SUFF_NATIVE:
                 ped_line = native_ped_lines(nc.measure(omega.omega_id, "ped_wait_max"), C.SUFF_PED_LINE,
                                             C.SUFF_NATIVE_MIN, C.SUFF_NATIVE_MAX)
-            if suff_person and fair_type == "sufficiency":
+            if (suff_person and fair_type == "sufficiency") or (grid is not None and C.SCALE == "person" and C.GRID_ISM == "suff"):
                 env.set_over_lines(ped_line, C.SUFF_VEH_LINE)
             rec = run_episode(
                 env, actor, omega, device,
@@ -323,7 +328,7 @@ def train(kind: str = "marl") -> str:
                 log_reward=(fair_type == "proportional"),
                 wait_sq_sigma=C.WAIT_SQ_SIGMA if fair_type == "wait_sq" else None,
                 measure="detailed" if (fair_type in {"sufficiency", "jain", "minimax"} or use_suff2) else "none",
-                shape=shape,
+                shape=shape, grid=grid, grid_coef=C.SHAPE_COEF,
             )
             if rec.n_steps != n_step:
                 raise RuntimeError(f"episode had {rec.n_steps} steps, expected {n_step}")

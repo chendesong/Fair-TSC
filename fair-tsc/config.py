@@ -63,7 +63,23 @@ FAIRNESS_TYPE = os.environ.get("FAIR_TSC_FAIRNESS_TYPE", "sacrifice_theil").lowe
 #   util_wait       : utilitarian on waiting time, the reward is replaced by -SHAPE_COEF * (SCALE person: sum of the
 #                     individual waiting times; SCALE phase: sum over the phases of the mean waiting time per waiting person)
 _FAIRNESS_TYPES = {"none", "sacrifice_theil", "abs_queue", "minimax", "sufficiency", "proportional", "jain", "wait_sq",
-                   "sacrifice_onesided", "prior_sq", "util_wait"}
+                   "sacrifice_onesided", "prior_sq", "util_wait", "grid"}
+# grid (12-16, replaces prior_sq / util_wait and the MAPPO-relative targets for the scale comparison):
+#   training reward of intersection i = -(person queue_i) - SHAPE_COEF * P_i(t), no reference policy involved.
+#   Intersection and phase scale compare the person queue q; person scale compares the individual waiting time w.
+#   GRID_ISM   inter                         phase (NS, EW, PED of intersection i)   person (waiting at intersection i)
+#   prior      q_i^2                         sum_p q_ip^2                            sum w^2
+#   suff       [q_i - GRID_LINE_INTER]_+     sum_p [q_ip - GRID_LINE_PHASE]_+        sum [w - line]_+ / line (SUFF_PED_LINE, SUFF_VEH_LINE)
+#   equal      1 - Jain(mean q so far of     1 - Jain(mean q so far of the 3         1 - Jain(w of everyone waiting in the
+#              the 16 intersections)         phases)                                 network now)
+#   maxmin     max_i mean q_i so far         max_p mean q_ip so far                  longest w in the network now
+#   util       (= pure MAPPO)                (= pure MAPPO)                          sum w, replaces the queue reward
+#   Network-wide terms (equal / maxmin at inter and person scale) are charged to every intersection alike.
+GRID_ISM = os.environ.get("FAIR_TSC_GRID_ISM", "prior").lower()
+if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin"}:
+    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal or maxmin")
+GRID_LINE_INTER = float(os.environ.get("FAIR_TSC_GRID_LINE_INTER", "20.0"))
+GRID_LINE_PHASE = float(os.environ.get("FAIR_TSC_GRID_LINE_PHASE", "8.0"))
 if FAIRNESS_TYPE not in _FAIRNESS_TYPES:
     raise ValueError(f"FAIR_TSC_FAIRNESS_TYPE must be one of: {sorted(_FAIRNESS_TYPES)}")
 # sufficiency (12-14): waiting above a line is the cost, per intersection and step

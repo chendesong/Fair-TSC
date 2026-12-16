@@ -93,6 +93,8 @@ def run_episode(
     measure: str = "none",
     phase_wait: bool = False,
     shape: Optional[tuple] = None,
+    grid=None,
+    grid_coef: float = 0.0,
     stop_when_empty_after: Optional[int] = None,
 ) -> EpisodeRecord:
     """Run one full episode of ``actor`` on ``omega``.
@@ -115,8 +117,10 @@ def run_episode(
     wait_sq_sigma : individual waits, training reward becomes R_i - sigma * sum over the waiting
                vehicles and pedestrians of intersection i of (wait / WAIT_SQ_REF)^2.
     """
-    if shape is not None:
+    if shape is not None or grid is not None:
         measure = "detailed"
+    if grid is not None:
+        grid.reset()
     obs = env.reset(omega=omega)
     injector = None
     if violations:
@@ -169,6 +173,9 @@ def run_episode(
             train_r = raw - float(wait_sq_sigma) * env.wait_sq_snapshot(C.WAIT_SQ_REF)
         if shape is not None:
             train_r = shaped_reward(raw, snap, shape[0], float(shape[1]), float(env.delta_time))
+        if grid is not None:
+            pen = float(grid_coef) * grid.step(raw, snap)
+            train_r = -pen if grid.ism == "util" else raw - pen
         raw_rows.append(raw)
         train_rows.append(train_r)
 

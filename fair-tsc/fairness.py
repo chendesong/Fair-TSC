@@ -265,6 +265,57 @@ def person_worst_excess(wait_max_tn) -> np.ndarray:
     return e
 
 
+def _jain_gap(x: np.ndarray) -> float:
+    s2 = float((x ** 2).sum())
+    return 0.0 if s2 <= 0.0 else 1.0 - float(x.sum()) ** 2 / (x.size * s2)
+
+
+class GridPenalty:
+    """Per-step fairness term P_i(t) [N] of the scale grid (see config, FAIRNESS_TYPE=grid).  No reference policy.
+    Call reset() at the start of an episode and step(raw, snap) once per step; raw = -(person queue) [N],
+    snap = the detailed intersection snapshot of that step."""
+
+    def __init__(self, ism: str, scale: str, dt: float, psi_occ: float, line_inter: float, line_phase: float):
+        if ism == "util" and scale != "person":
+            raise ValueError("util at inter / phase scale is pure MAPPO")
+        self.ism, self.scale, self.dt = ism, scale, float(dt)
+        self.w_phase = np.asarray([psi_occ, psi_occ, 1.0])
+        self.line = {"inter": float(line_inter), "phase": float(line_phase)}
+        self.reset()
+
+    def reset(self) -> None:
+        self.n = 0
+        self.cum = None
+
+    def step(self, raw: np.ndarray, snap) -> np.ndarray:
+        q_i = -np.asarray(raw, dtype=np.float64)
+        N = q_i.shape[0]
+        ism, scale = self.ism, self.scale
+        if scale == "person":
+            if ism == "util":
+                return np.asarray(snap["wait_s1"], dtype=np.float64).copy()
+            if ism == "prior":
+                return np.asarray(snap["wait_s2"], dtype=np.float64).copy()
+            if ism == "suff":
+                return np.asarray(snap["ped_over_sum"], dtype=np.float64) + np.asarray(snap["veh_over_sum"], dtype=np.float64)
+            if ism == "equal":
+                n, s1, s2 = (float(np.sum(snap[k])) for k in ("wait_n", "wait_s1", "wait_s2"))
+                return np.full(N, 0.0 if n <= 0 or s2 <= 0 else 1.0 - s1 ** 2 / (n * s2))
+            return np.full(N, float(np.max(snap["wait_max"])))
+        x = q_i if scale == "inter" else np.asarray(snap["phase_wait_sum"], dtype=np.float64) / self.dt * self.w_phase
+        if ism == "prior":
+            return x ** 2 if scale == "inter" else (x ** 2).sum(axis=1)
+        if ism == "suff":
+            e = np.maximum(x - self.line[scale], 0.0)
+            return e if scale == "inter" else e.sum(axis=1)
+        self.n += 1
+        self.cum = x.copy() if self.cum is None else self.cum + x
+        m = self.cum / self.n                                    # mean queue so far, [N] or [N, 3]
+        if ism == "equal":
+            return np.full(N, _jain_gap(m)) if scale == "inter" else np.asarray([_jain_gap(m[i]) for i in range(N)])
+        return np.full(N, float(m.max())) if scale == "inter" else m.max(axis=1)
+
+
 def native_ped_lines(nc_ped_wait_max_tn: np.ndarray, base_line: float, lo: float, hi: float) -> np.ndarray:
     """Pedestrian line per intersection from its waiting under pi_NC (12-15):
         line_i = base_line * n_i / mean_j n_j,  n_i = 90th percentile over steps of the longest wait,

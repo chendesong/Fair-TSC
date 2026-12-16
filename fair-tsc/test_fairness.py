@@ -239,3 +239,41 @@ def test_scale_grid():
     assert abs(person_jain_credit(n, 5.0 * n, 25.0 * n, spc)["cost"]) < 1e-12
 
 
+
+
+def test_grid_penalty():
+    from fairness import GridPenalty
+    rng = np.random.default_rng(5)
+    N, dt, psi = 4, 5.0, 1.5
+    w = np.array([psi, psi, 1.0])
+    steps = []
+    for _ in range(6):
+        ph = rng.integers(0, 12, (N, 3)).astype(float)
+        snap = {"phase_wait_sum": ph * dt, "wait_n": rng.integers(1, 5, N).astype(float), "wait_s1": rng.uniform(10, 200, N),
+                "wait_max": rng.uniform(5, 120, N), "ped_over_sum": rng.uniform(0, 2, N), "veh_over_sum": rng.uniform(0, 2, N)}
+        snap["wait_s2"] = snap["wait_s1"] ** 2 / snap["wait_n"] * 1.5
+        steps.append((-(ph * w).sum(1), snap))
+    G = lambda ism, sc: GridPenalty(ism, sc, dt, psi, 20.0, 8.0)
+    raw, snap = steps[0]
+    q, qp = -raw, snap["phase_wait_sum"] / dt * w
+    np.testing.assert_allclose(G("prior", "inter").step(raw, snap), q ** 2)
+    np.testing.assert_allclose(G("prior", "phase").step(raw, snap), (qp ** 2).sum(1))
+    np.testing.assert_allclose(G("suff", "inter").step(raw, snap), np.maximum(q - 20, 0))
+    np.testing.assert_allclose(G("suff", "phase").step(raw, snap), np.maximum(qp - 8, 0).sum(1))
+    np.testing.assert_allclose(G("suff", "person").step(raw, snap), snap["ped_over_sum"] + snap["veh_over_sum"])
+    np.testing.assert_allclose(G("util", "person").step(raw, snap), snap["wait_s1"])
+    np.testing.assert_allclose(G("maxmin", "person").step(raw, snap), snap["wait_max"].max())
+    for ism in ("equal", "maxmin"):
+        gi, gp = G(ism, "inter"), G(ism, "phase")
+        for raw, snap in steps:
+            a, b = gi.step(raw, snap), gp.step(raw, snap)
+        mq = np.mean([-r for r, _ in steps], axis=0)
+        mp = np.mean([s["phase_wait_sum"] / dt * w for _, s in steps], axis=0)
+        if ism == "maxmin":
+            np.testing.assert_allclose(a, mq.max()); np.testing.assert_allclose(b, mp.max(1))
+        else:
+            np.testing.assert_allclose(a, 1 - mq.sum() ** 2 / (N * (mq ** 2).sum()))
+            np.testing.assert_allclose(b, 1 - mp.sum(1) ** 2 / (3 * (mp ** 2).sum(1)))
+        gi.reset(); np.testing.assert_allclose(gi.step(*steps[0]), G(ism, "inter").step(*steps[0]))
+    same = np.ones(N) * 3.0
+    assert abs(G("equal", "inter").step(-same, steps[0][1])[0]) < 1e-12
