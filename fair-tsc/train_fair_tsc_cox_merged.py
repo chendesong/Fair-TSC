@@ -76,7 +76,7 @@ def method_name(kind: str) -> str:
         "sacrifice_theil": "fair_tsc",
         "abs_queue": "absq",
         "minimax": "minimax" + _SC,
-        "sufficiency": ("suffper" if C.SUFF_PERSON or C.SCALE == "person" else "suff" + _SC) + ("nat" if C.SUFF_NATIVE else "")
+        "sufficiency": "suffr" + ("nat" if C.SUFF_NATIVE else "") if C.SUFF_REWARD else ("suffper" if C.SUFF_PERSON or C.SCALE == "person" else "suff" + _SC) + ("nat" if C.SUFF_NATIVE else "")
                        if C.SUFF_VEH_LINE > 0 else "suffped",
         "proportional": "propfair",
         "jain": "jain" + _SC,
@@ -202,7 +202,8 @@ def train(kind: str = "marl") -> str:
         if fair_type in {"sacrifice_theil", "sacrifice_onesided"} or C.SUFF_NATIVE:
             nc.require(sampler.pool)   # common random numbers: every train omega
     pid = None
-    if fair_type in {"sacrifice_theil", "minimax", "sufficiency", "jain", "sacrifice_onesided"} and C.LAMBDA_MODE == "pid":
+    suff_reward = fair_type == "sufficiency" and C.SUFF_REWARD
+    if fair_type in {"sacrifice_theil", "minimax", "sufficiency", "jain", "sacrifice_onesided"} and C.LAMBDA_MODE == "pid"             and not suff_reward:
         pid = PIDFairnessController(
             target=C.MINIMAX_C_TARGET if fair_type == "minimax" else C.FAIR_C_TARGET,
             kp=C.PID_KP,
@@ -329,6 +330,7 @@ def train(kind: str = "marl") -> str:
                 wait_sq_sigma=C.WAIT_SQ_SIGMA if fair_type == "wait_sq" else None,
                 measure="detailed" if (fair_type in {"sufficiency", "jain", "minimax"} or use_suff2) else "none",
                 shape=shape, grid=grid, grid_coef=C.SHAPE_COEF,
+                suff_pen=(ped_line, C.SUFF_VEH_LINE, C.SHAPE_COEF) if suff_reward else None,
             )
             if rec.n_steps != n_step:
                 raise RuntimeError(f"episode had {rec.n_steps} steps, expected {n_step}")
@@ -375,7 +377,7 @@ def train(kind: str = "marl") -> str:
                 for k in ("gamma_t", "gamma_tn"):
                     if k in fair:
                         fair[k] = fair[k] / C.COST_REF
-            elif fair_type == "sufficiency":
+            elif fair_type == "sufficiency" and not suff_reward:
                 if C.SCALE == "phase":
                     fair = excess_credit(phase_sufficiency_excess(rec.measures["ped_wait_max"], rec.measures["ph_wait_max"],
                                                                   ped_line, C.SUFF_VEH_LINE), C.STEPS_PER_CYCLE)

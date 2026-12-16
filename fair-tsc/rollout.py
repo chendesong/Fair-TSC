@@ -95,6 +95,7 @@ def run_episode(
     shape: Optional[tuple] = None,
     grid=None,
     grid_coef: float = 0.0,
+    suff_pen: Optional[tuple] = None,
     stop_when_empty_after: Optional[int] = None,
 ) -> EpisodeRecord:
     """Run one full episode of ``actor`` on ``omega``.
@@ -117,7 +118,7 @@ def run_episode(
     wait_sq_sigma : individual waits, training reward becomes R_i - sigma * sum over the waiting
                vehicles and pedestrians of intersection i of (wait / WAIT_SQ_REF)^2.
     """
-    if shape is not None or grid is not None:
+    if shape is not None or grid is not None or suff_pen is not None:
         measure = "detailed"
     if grid is not None:
         grid.reset()
@@ -173,6 +174,12 @@ def run_episode(
             train_r = raw - float(wait_sq_sigma) * env.wait_sq_snapshot(C.WAIT_SQ_REF)
         if shape is not None:
             train_r = shaped_reward(raw, snap, shape[0], float(shape[1]), float(env.delta_time))
+        if suff_pen is not None:          # (pedestrian line [N] or number, vehicle line, coef)
+            pl = np.broadcast_to(np.asarray(suff_pen[0], dtype=np.float64), raw.shape)
+            e = np.maximum(snap["ped_wait_max"] - pl, 0.0) / pl
+            if suff_pen[1] > 0:
+                e = e + np.maximum(snap["veh_wait_max"] - float(suff_pen[1]), 0.0) / float(suff_pen[1])
+            train_r = raw - float(suff_pen[2]) * e
         if grid is not None:
             pen = float(grid_coef) * grid.step(raw, snap)
             train_r = -pen if grid.ism == "util" else raw - pen

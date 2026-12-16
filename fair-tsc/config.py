@@ -93,6 +93,9 @@ SUFF_VEH_LINE = float(os.environ.get("FAIR_TSC_SUFF_VEH_LINE", "90.0"))
 #   line_i = SUFF_PED_LINE * n_i / mean_j n_j,  n_i = 90th percentile over the episode of the longest pedestrian wait
 #   at intersection i under pi_NC, clipped to SUFF_PED_LINE * [SUFF_NATIVE_MIN, SUFF_NATIVE_MAX].
 #   The network average of the line stays near SUFF_PED_LINE.  Needs FAIR_TSC_NC_DIR with eval/steps records.
+# SUFF_REWARD (12-16): the excess over the line goes straight into the reward, no PID and no reference policy:
+#   reward_i = -(person queue_i) - SHAPE_COEF * e_i(t),  e_i(t) as above (longest wait over the line, fixed or native).
+SUFF_REWARD = os.environ.get("FAIR_TSC_SUFF_REWARD", "0") == "1"
 SUFF_NATIVE = os.environ.get("FAIR_TSC_SUFF_NATIVE", "0") == "1"
 # What the native line follows: ped_wait_max (the intersection's longest pedestrian wait under pi_NC) or
 # ped_queue (12-16: how many pedestrians wait there under pi_NC; more people waiting -> longer line).
