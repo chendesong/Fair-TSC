@@ -76,8 +76,13 @@ _FAIRNESS_TYPES = {"none", "sacrifice_theil", "abs_queue", "minimax", "sufficien
 #   util       (= pure MAPPO)                (= pure MAPPO)                          sum w, replaces the queue reward
 #   Network-wide terms (equal / maxmin at inter and person scale) are charged to every intersection alike.
 GRID_ISM = os.environ.get("FAIR_TSC_GRID_ISM", "prior").lower()
-if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin"}:
-    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal or maxmin")
+# objsq (12-18, choosing the fairness object): the same squared waiting time at all three scales,
+#   inter  n_i * (mean wait of intersection i)^2 = s1_i^2 / n_i
+#   phase  sum_p n_ip * (mean wait of phase p)^2 = sum_p s1_ip^2 / n_ip
+#   person sum of w^2 over everyone waiting at i (same as prior / person)
+# n = vehicles and pedestrians waiting (each counts 1), s1 = sum of their current waits.  One coefficient for all three.
+if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq"}:
+    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin or objsq")
 GRID_LINE_INTER = float(os.environ.get("FAIR_TSC_GRID_LINE_INTER", "20.0"))
 GRID_LINE_PHASE = float(os.environ.get("FAIR_TSC_GRID_LINE_PHASE", "8.0"))
 if FAIRNESS_TYPE not in _FAIRNESS_TYPES:

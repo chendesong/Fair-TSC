@@ -277,3 +277,22 @@ def test_grid_penalty():
         gi.reset(); np.testing.assert_allclose(gi.step(*steps[0]), G(ism, "inter").step(*steps[0]))
     same = np.ones(N) * 3.0
     assert abs(G("equal", "inter").step(-same, steps[0][1])[0]) < 1e-12
+
+
+def test_grid_objsq():
+    """Same squared wait at three objects: person >= phase >= inter (Jensen), equal when everyone waits equally long."""
+    from fairness import GridPenalty
+    G = lambda sc: GridPenalty("objsq", sc, 5.0, 1.5, 20.0, 8.0)
+    raw = np.zeros(2)
+    waits = [[[10.0, 30.0], [50.0], [20.0, 20.0, 80.0]], [[40.0, 40.0], [], [40.0]]]      # per intersection, per phase
+    snap = {"wait_n": np.array([sum(len(p) for p in x) for x in waits], float),
+            "wait_s1": np.array([sum(sum(p) for p in x) for x in waits]),
+            "wait_s2": np.array([sum(w * w for p in x for w in p) for x in waits]),
+            "ph_wait_n": np.array([[len(p) for p in x] for x in waits], float),
+            "ph_wait_s1": np.array([[sum(p) for p in x] for x in waits])}
+    pi, pp, pn = G("inter").step(raw, snap), G("phase").step(raw, snap), G("person").step(raw, snap)
+    np.testing.assert_allclose(pi[0], 210.0 ** 2 / 6)
+    np.testing.assert_allclose(pp[0], 40.0 ** 2 / 2 + 50.0 ** 2 + 120.0 ** 2 / 3)
+    np.testing.assert_allclose(pn[0], 100 + 900 + 2500 + 400 + 400 + 6400)
+    assert pn[0] > pp[0] > pi[0]
+    np.testing.assert_allclose([pi[1], pp[1], pn[1]], 4800.0)

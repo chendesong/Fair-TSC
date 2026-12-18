@@ -291,6 +291,12 @@ class GridPenalty:
         q_i = -np.asarray(raw, dtype=np.float64)
         N = q_i.shape[0]
         ism, scale = self.ism, self.scale
+        if ism == "objsq":
+            if scale == "person":
+                return np.asarray(snap["wait_s2"], dtype=np.float64).copy()
+            n, s1 = (np.asarray(snap[k], dtype=np.float64) for k in (("wait_n", "wait_s1") if scale == "inter" else ("ph_wait_n", "ph_wait_s1")))
+            v = np.divide(s1 ** 2, n, out=np.zeros_like(s1), where=n > 0)
+            return v if scale == "inter" else v.sum(axis=1)
         if scale == "person":
             if ism == "util":
                 return np.asarray(snap["wait_s1"], dtype=np.float64).copy()
