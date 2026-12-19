@@ -81,8 +81,13 @@ GRID_ISM = os.environ.get("FAIR_TSC_GRID_ISM", "prior").lower()
 #   phase  sum_p n_ip * (mean wait of phase p)^2 = sum_p s1_ip^2 / n_ip
 #   person sum of w^2 over everyone waiting at i (same as prior / person)
 # n = vehicles and pedestrians waiting (each counts 1), s1 = sum of their current waits.  One coefficient for all three.
-if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq"}:
-    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin or objsq")
+# Vehicle-only terms (12-19, for baselines whose source papers penalise vehicles only), SCALE = veh:
+#   maxmin veh : longest vehicle wait in the network now (charged to every intersection)
+#   equal  veh : 1 - Jain(waiting time of every waiting vehicle in the network now)
+#   thresh veh : 1[longest vehicle wait at intersection i >= GRID_THRESH]  (VF-MAPPO's cost, th = 120 s in the paper)
+if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh"}:
+    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq or thresh")
+GRID_THRESH = float(os.environ.get("FAIR_TSC_GRID_THRESH", "120.0"))
 GRID_LINE_INTER = float(os.environ.get("FAIR_TSC_GRID_LINE_INTER", "20.0"))
 GRID_LINE_PHASE = float(os.environ.get("FAIR_TSC_GRID_LINE_PHASE", "8.0"))
 if FAIRNESS_TYPE not in _FAIRNESS_TYPES:
@@ -121,8 +126,8 @@ SUFF_PERSON = os.environ.get("FAIR_TSC_SUFF_PERSON", "0") == "1"
 # minimax      phase : mean_i max_p (waiting time per person of phase p);  person : mean over steps of the longest
 #                      individual wait in the network, charged to the intersection that holds it
 SCALE = os.environ.get("FAIR_TSC_SCALE", "inter").lower()
-if SCALE not in {"inter", "phase", "person"}:
-    raise ValueError("FAIR_TSC_SCALE must be inter, phase or person")
+if SCALE not in {"inter", "phase", "person", "veh"}:
+    raise ValueError("FAIR_TSC_SCALE must be inter, phase, person or veh")
 SHAPE_COEF = float(os.environ.get("FAIR_TSC_SHAPE_COEF", "1.0"))
 SUFF_NATIVE_MIN = float(os.environ.get("FAIR_TSC_SUFF_NATIVE_MIN", "0.5"))
 SUFF_NATIVE_MAX = float(os.environ.get("FAIR_TSC_SUFF_NATIVE_MAX", "1.5"))

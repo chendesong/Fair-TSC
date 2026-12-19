@@ -275,9 +275,13 @@ class GridPenalty:
     Call reset() at the start of an episode and step(raw, snap) once per step; raw = -(person queue) [N],
     snap = the detailed intersection snapshot of that step."""
 
-    def __init__(self, ism: str, scale: str, dt: float, psi_occ: float, line_inter: float, line_phase: float):
+    def __init__(self, ism: str, scale: str, dt: float, psi_occ: float, line_inter: float, line_phase: float,
+                 thresh: float = 120.0):
         if ism == "util" and scale != "person":
             raise ValueError("util at inter / phase scale is pure MAPPO")
+        if (scale == "veh") != (ism in {"thresh"}) and not (scale == "veh" and ism in {"equal", "maxmin"}):
+            raise ValueError("scale veh goes with equal, maxmin or thresh; thresh needs scale veh")
+        self.thresh = float(thresh)
         self.ism, self.scale, self.dt = ism, scale, float(dt)
         self.w_phase = np.asarray([psi_occ, psi_occ, 1.0])
         self.line = {"inter": float(line_inter), "phase": float(line_phase)}
@@ -297,6 +301,14 @@ class GridPenalty:
             n, s1 = (np.asarray(snap[k], dtype=np.float64) for k in (("wait_n", "wait_s1") if scale == "inter" else ("ph_wait_n", "ph_wait_s1")))
             v = np.divide(s1 ** 2, n, out=np.zeros_like(s1), where=n > 0)
             return v if scale == "inter" else v.sum(axis=1)
+        if scale == "veh":                                       # vehicles only
+            vmax = np.asarray(snap["veh_wait_max"], dtype=np.float64)
+            if ism == "thresh":
+                return (vmax >= self.thresh).astype(np.float64)
+            if ism == "maxmin":
+                return np.full(N, float(vmax.max()))
+            n, s1, s2 = (float(np.sum(snap[k])) for k in ("veh_wait_n", "veh_wait_s1", "veh_wait_s2"))
+            return np.full(N, 0.0 if n <= 0 or s2 <= 0 else 1.0 - s1 ** 2 / (n * s2))
         if scale == "person":
             if ism == "util":
                 return np.asarray(snap["wait_s1"], dtype=np.float64).copy()

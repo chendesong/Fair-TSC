@@ -321,7 +321,8 @@ class FairTSCEnv:
         wait_n (how many wait), wait_s1 (sum), wait_s2 (sum of squares), wait_max (longest);
         and per phase NS, EW, PED [N, 3]: ph_wait_n, ph_wait_s1, ph_wait_max."""
         n = self.num_agents
-        out = {k: np.zeros(n, dtype=np.float64) for k in ("wait_n", "wait_s1", "wait_s2", "wait_max")}
+        out = {k: np.zeros(n, dtype=np.float64) for k in ("wait_n", "wait_s1", "wait_s2", "wait_max",
+                                                           "veh_wait_n", "veh_wait_s1", "veh_wait_s2")}
         out.update({k: np.zeros((n, 3), dtype=np.float64) for k in ("ph_wait_n", "ph_wait_s1", "ph_wait_max")})
         sumo = self.traffic_signal(self.agent_ids[0]).sumo
         ped_w: Dict[str, List[float]] = {}
@@ -336,6 +337,9 @@ class FairTSCEnv:
             ts = self.traffic_signal(a)
             vw = {v: float(sumo.vehicle.getWaitingTime(v)) for v in ts._get_veh_list()}
             pw = [w for c in ts.crossing_ids for w in ped_w.get(c, [])]
+            vpos = np.asarray([w for w in vw.values() if w > 0], dtype=np.float64)      # vehicles only
+            if vpos.size:
+                out["veh_wait_n"][i], out["veh_wait_s1"][i], out["veh_wait_s2"][i] = vpos.size, vpos.sum(), float((vpos ** 2).sum())
             allw = np.asarray([w for w in vw.values() if w > 0] + pw, dtype=np.float64)
             if allw.size:
                 out["wait_n"][i], out["wait_s1"][i] = allw.size, allw.sum()

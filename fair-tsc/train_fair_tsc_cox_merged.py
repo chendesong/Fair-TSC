@@ -70,7 +70,7 @@ from sumo_env import FairTSCEnv
 def method_name(kind: str) -> str:
     if kind == "ippo":
         return "ippo"
-    _SC = {"inter": "", "phase": "phase", "person": "per"}[C.SCALE]
+    _SC = {"inter": "", "phase": "phase", "person": "per", "veh": "veh"}[C.SCALE]
     base = {
         "none": "mappo",
         "sacrifice_theil": "fair_tsc",
@@ -222,7 +222,7 @@ def train(kind: str = "marl") -> str:
     suff_person = C.SUFF_PERSON or C.SCALE == "person"
     grid = None
     if fair_type == "grid":
-        grid = GridPenalty(C.GRID_ISM, C.SCALE, env.delta_time, C.PSI_OCC, C.GRID_LINE_INTER, C.GRID_LINE_PHASE)
+        grid = GridPenalty(C.GRID_ISM, C.SCALE, env.delta_time, C.PSI_OCC, C.GRID_LINE_INTER, C.GRID_LINE_PHASE, C.GRID_THRESH)
     use_suff2 = C.SUFF_EXTRA and fair_type not in {"none", "sufficiency"}
     pid_suff = None
     if use_suff2:

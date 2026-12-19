@@ -296,3 +296,25 @@ def test_grid_objsq():
     np.testing.assert_allclose(pn[0], 100 + 900 + 2500 + 400 + 400 + 6400)
     assert pn[0] > pp[0] > pi[0]
     np.testing.assert_allclose([pi[1], pp[1], pn[1]], 4800.0)
+
+
+def test_grid_veh():
+    """Vehicle-only terms: threshold indicator per intersection, network max, Jain over all waiting vehicles."""
+    from fairness import GridPenalty
+    G = lambda ism: GridPenalty(ism, "veh", 5.0, 1.5, 20.0, 8.0, 120.0)
+    raw = np.zeros(3)
+    waits = [[10.0, 130.0], [60.0, 60.0, 60.0], []]
+    snap = {"veh_wait_max": np.array([max(w) if w else 0.0 for w in waits]), "veh_wait_n": np.array([len(w) for w in waits], float),
+            "veh_wait_s1": np.array([sum(w) for w in waits]), "veh_wait_s2": np.array([sum(x * x for x in w) for w in waits])}
+    np.testing.assert_allclose(G("thresh").step(raw, snap), [1.0, 0.0, 0.0])
+    np.testing.assert_allclose(G("maxmin").step(raw, snap), [130.0] * 3)
+    allw = np.array([10.0, 130.0, 60.0, 60.0, 60.0])
+    np.testing.assert_allclose(G("equal").step(raw, snap), [1.0 - allw.sum() ** 2 / (allw.size * (allw ** 2).sum())] * 3)
+    same = {"veh_wait_max": np.array([50.0, 50.0, 0.0]), "veh_wait_n": np.array([2.0, 1.0, 0.0]), "veh_wait_s1": np.array([100.0, 50.0, 0.0]), "veh_wait_s2": np.array([5000.0, 2500.0, 0.0])}
+    np.testing.assert_allclose(G("equal").step(raw, same), [0.0] * 3, atol=1e-12)
+    for bad in (("thresh", "person"), ("prior", "veh")):
+        try:
+            GridPenalty(bad[0], bad[1], 5.0, 1.5, 20.0, 8.0)
+            raise AssertionError("expected ValueError")
+        except ValueError:
+            pass
