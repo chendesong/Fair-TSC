@@ -222,7 +222,12 @@ def train(kind: str = "marl") -> str:
     suff_person = C.SUFF_PERSON or C.SCALE == "person"
     grid = None
     if fair_type == "grid":
-        grid = GridPenalty(C.GRID_ISM, C.SCALE, env.delta_time, C.PSI_OCC, C.GRID_LINE_INTER, C.GRID_LINE_PHASE, C.GRID_THRESH)
+        grid = GridPenalty(C.GRID_ISM, C.SCALE, env.delta_time, C.PSI_OCC, C.GRID_LINE_INTER, C.GRID_LINE_PHASE, C.GRID_THRESH,
+                           C.GRID_SAC_TOL)
+        if C.GRID_ISM == "sac":
+            if nc is None:
+                raise ValueError("FAIR_TSC_GRID_ISM=sac needs FAIR_TSC_NC_DIR")
+            nc.require(sampler.pool)
     use_suff2 = C.SUFF_EXTRA and fair_type not in {"none", "sufficiency"}
     pid_suff = None
     if use_suff2:
@@ -322,6 +327,8 @@ def train(kind: str = "marl") -> str:
                                             C.SUFF_NATIVE_MIN, C.SUFF_NATIVE_MAX)
             if (suff_person and fair_type == "sufficiency") or (grid is not None and C.SCALE == "person" and C.GRID_ISM == "suff"):
                 env.set_over_lines(ped_line, C.SUFF_VEH_LINE)
+            if grid is not None and grid.ism == "sac":
+                grid.set_reference(-nc.rewards(omega.omega_id))
             rec = run_episode(
                 env, actor, omega, device,
                 critic=critic, critic_input=critic_input, buffer=buffer,

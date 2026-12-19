@@ -182,7 +182,7 @@ def run_episode(
             train_r = raw - float(suff_pen[2]) * e
         if grid is not None:
             pen = float(grid_coef) * grid.step(raw, snap)
-            train_r = -pen if grid.ism == "util" else raw - pen
+            train_r = -pen if grid.replace else raw - pen
         raw_rows.append(raw)
         train_rows.append(train_r)
 

@@ -86,8 +86,16 @@ GRID_ISM = os.environ.get("FAIR_TSC_GRID_ISM", "prior").lower()
 #   equal  veh : 1 - Jain(waiting time of every waiting vehicle in the network now)
 #   thresh veh : 1[longest vehicle wait at intersection i >= GRID_THRESH]  (VF-MAPPO's cost, th = 120 s in the paper)
 #   thresh person : the same with the longest wait of vehicles and pedestrians at intersection i
-if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh"}:
-    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq or thresh")
+# Added 12-19 (comparison table):
+#   prop person : proportional fairness on the service rate 1 / w, P = sum log(1 + w / GRID_TAU) over everyone waiting at i
+#   sen  person : Sen welfare (rank-weighted sum), P = (sum of w at i) * (1 + Gini of all waiting times in the network now);
+#                 replaces the queue reward like util
+#   sac  inter  : bounded sacrifice, P = [(mean q_i so far - mean q_i^NC so far) / max(mean q_i^NC so far, 1) - GRID_SAC_TOL]_+,
+#                 q^NC from the pi_NC record of the same omega (needs FAIR_TSC_NC_DIR)
+if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh", "prop", "sen", "sac"}:
+    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq, thresh, prop, sen or sac")
+GRID_TAU = float(os.environ.get("FAIR_TSC_GRID_TAU", "5.0"))
+GRID_SAC_TOL = float(os.environ.get("FAIR_TSC_GRID_SAC_TOL", "0.1"))
 GRID_THRESH = float(os.environ.get("FAIR_TSC_GRID_THRESH", "120.0"))
 GRID_LINE_INTER = float(os.environ.get("FAIR_TSC_GRID_LINE_INTER", "20.0"))
 GRID_LINE_PHASE = float(os.environ.get("FAIR_TSC_GRID_LINE_PHASE", "8.0"))

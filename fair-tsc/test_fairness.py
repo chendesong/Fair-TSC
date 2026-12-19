@@ -319,3 +319,30 @@ def test_grid_veh():
             raise AssertionError("expected ValueError")
         except ValueError:
             pass
+
+
+def test_grid_prop_sen_sac():
+    """Proportional fairness (sum of log waits), Sen welfare (sum x (1 + Gini)), bounded sacrifice against pi_NC."""
+    from fairness import GridPenalty, gini
+    np.testing.assert_allclose(gini(np.array([5.0, 5.0, 5.0])), 0.0, atol=1e-12)
+    np.testing.assert_allclose(gini(np.array([0.0, 0.0, 0.0, 10.0])), 0.75)
+    np.testing.assert_allclose(gini(np.array([1.0, 2.0, 3.0])), (abs(1 - 2) + abs(1 - 3) + abs(2 - 3)) * 2 / (2 * 3 * 6.0))
+    raw = np.zeros(2)
+    snap = {"wait_log": np.array([1.5, 0.0]), "wait_s1": np.array([100.0, 40.0]), "wait_gini": np.array([0.25, 0.25])}
+    np.testing.assert_allclose(GridPenalty("prop", "person", 5.0, 1.5, 20.0, 8.0).step(raw, snap), [1.5, 0.0])
+    sen = GridPenalty("sen", "person", 5.0, 1.5, 20.0, 8.0)
+    np.testing.assert_allclose(sen.step(raw, snap), [125.0, 50.0])
+    assert sen.replace and GridPenalty("util", "person", 5.0, 1.5, 20.0, 8.0).replace and not GridPenalty("prop", "person", 5.0, 1.5, 20.0, 8.0).replace
+    g = GridPenalty("sac", "inter", 5.0, 1.5, 20.0, 8.0, 120.0, 0.1)
+    ref = np.array([[10.0, 10.0, 0.5], [10.0, 10.0, 0.5]])          # pi_NC person queue [T, N]
+    g.set_reference(ref); g.reset()
+    np.testing.assert_allclose(g.step(-np.array([10.5, 13.0, 2.0]), {}), [0.0, 0.2, 1.4])       # 5% worse: free; 30%: 0.2; small ref uses 1 person
+    np.testing.assert_allclose(g.step(-np.array([10.5, 9.0, 0.0]), {}), [0.0, 0.0, 0.4])        # running means: 10.5, 11, 1
+    g.reset()
+    np.testing.assert_allclose(g.step(-np.array([8.0, 8.0, 0.0]), {}), [0.0, 0.0, 0.0])         # better off than pi_NC: no charge
+    for bad in (("prop", "inter"), ("sen", "phase"), ("sac", "person")):
+        try:
+            GridPenalty(bad[0], bad[1], 5.0, 1.5, 20.0, 8.0)
+            raise AssertionError("expected ValueError")
+        except ValueError:
+            pass

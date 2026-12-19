@@ -270,15 +270,28 @@ def _jain_gap(x: np.ndarray) -> float:
     return 0.0 if s2 <= 0.0 else 1.0 - float(x.sum()) ** 2 / (x.size * s2)
 
 
+def gini(x: np.ndarray) -> float:
+    """Gini coefficient of non-negative values (0 = all equal); 0 for fewer than two values or an all-zero input."""
+    x = np.sort(np.asarray(x, dtype=np.float64).ravel())
+    n, s = x.size, float(x.sum())
+    if n < 2 or s <= 0.0:
+        return 0.0
+    return float(((2.0 * np.arange(1, n + 1) - n - 1.0) * x).sum() / (n * s))
+
+
 class GridPenalty:
     """Per-step fairness term P_i(t) [N] of the scale grid (see config, FAIRNESS_TYPE=grid).  No reference policy.
     Call reset() at the start of an episode and step(raw, snap) once per step; raw = -(person queue) [N],
     snap = the detailed intersection snapshot of that step."""
 
     def __init__(self, ism: str, scale: str, dt: float, psi_occ: float, line_inter: float, line_phase: float,
-                 thresh: float = 120.0):
+                 thresh: float = 120.0, sac_tol: float = 0.1):
         if ism == "util" and scale != "person":
             raise ValueError("util at inter / phase scale is pure MAPPO")
+        if (ism in {"prop", "sen"} and scale != "person") or (ism == "sac" and scale != "inter"):
+            raise ValueError("prop and sen need scale person; sac needs scale inter")
+        self.sac_tol, self.ref = float(sac_tol), None
+        self.replace = ism in {"util", "sen"}                    # the term replaces the queue reward
         if (scale == "veh" and ism not in {"equal", "maxmin", "thresh"}) or (ism == "thresh" and scale not in {"veh", "person"}):
             raise ValueError("scale veh goes with equal, maxmin or thresh; thresh needs scale veh or person")
         self.thresh = float(thresh)
@@ -290,6 +303,11 @@ class GridPenalty:
     def reset(self) -> None:
         self.n = 0
         self.cum = None
+        self.cum_ref = None
+
+    def set_reference(self, nc_queue_tn: np.ndarray) -> None:
+        """Person queue under pi_NC for the episode about to run, [T, N] (sac only; kept across reset)."""
+        self.ref = np.asarray(nc_queue_tn, dtype=np.float64)
 
     def step(self, raw: np.ndarray, snap) -> np.ndarray:
         q_i = -np.asarray(raw, dtype=np.float64)
@@ -309,7 +327,19 @@ class GridPenalty:
                 return np.full(N, float(vmax.max()))
             n, s1, s2 = (float(np.sum(snap[k])) for k in ("veh_wait_n", "veh_wait_s1", "veh_wait_s2"))
             return np.full(N, 0.0 if n <= 0 or s2 <= 0 else 1.0 - s1 ** 2 / (n * s2))
+        if ism == "sac":
+            if self.ref is None or self.n >= self.ref.shape[0]:
+                raise RuntimeError("sac needs set_reference() with a pi_NC record covering the episode")
+            self.cum = q_i.copy() if self.cum is None else self.cum + q_i
+            self.cum_ref = self.ref[self.n].copy() if self.cum_ref is None else self.cum_ref + self.ref[self.n]
+            self.n += 1
+            m, mr = self.cum / self.n, self.cum_ref / self.n
+            return np.maximum((m - mr) / np.maximum(mr, 1.0) - self.sac_tol, 0.0)
         if scale == "person":
+            if ism == "prop":
+                return np.asarray(snap["wait_log"], dtype=np.float64).copy()
+            if ism == "sen":
+                return np.asarray(snap["wait_s1"], dtype=np.float64) * (1.0 + np.asarray(snap["wait_gini"], dtype=np.float64))
             if ism == "thresh":                                  # vehicles and pedestrians: longest wait at i over the threshold
                 return (np.asarray(snap["wait_max"], dtype=np.float64) >= self.thresh).astype(np.float64)
             if ism == "util":
