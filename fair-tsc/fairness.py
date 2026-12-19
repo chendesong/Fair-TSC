@@ -279,8 +279,8 @@ class GridPenalty:
                  thresh: float = 120.0):
         if ism == "util" and scale != "person":
             raise ValueError("util at inter / phase scale is pure MAPPO")
-        if (scale == "veh") != (ism in {"thresh"}) and not (scale == "veh" and ism in {"equal", "maxmin"}):
-            raise ValueError("scale veh goes with equal, maxmin or thresh; thresh needs scale veh")
+        if (scale == "veh" and ism not in {"equal", "maxmin", "thresh"}) or (ism == "thresh" and scale not in {"veh", "person"}):
+            raise ValueError("scale veh goes with equal, maxmin or thresh; thresh needs scale veh or person")
         self.thresh = float(thresh)
         self.ism, self.scale, self.dt = ism, scale, float(dt)
         self.w_phase = np.asarray([psi_occ, psi_occ, 1.0])
@@ -310,6 +310,8 @@ class GridPenalty:
             n, s1, s2 = (float(np.sum(snap[k])) for k in ("veh_wait_n", "veh_wait_s1", "veh_wait_s2"))
             return np.full(N, 0.0 if n <= 0 or s2 <= 0 else 1.0 - s1 ** 2 / (n * s2))
         if scale == "person":
+            if ism == "thresh":                                  # vehicles and pedestrians: longest wait at i over the threshold
+                return (np.asarray(snap["wait_max"], dtype=np.float64) >= self.thresh).astype(np.float64)
             if ism == "util":
                 return np.asarray(snap["wait_s1"], dtype=np.float64).copy()
             if ism == "prior":

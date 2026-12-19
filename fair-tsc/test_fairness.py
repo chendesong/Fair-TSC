@@ -312,7 +312,8 @@ def test_grid_veh():
     np.testing.assert_allclose(G("equal").step(raw, snap), [1.0 - allw.sum() ** 2 / (allw.size * (allw ** 2).sum())] * 3)
     same = {"veh_wait_max": np.array([50.0, 50.0, 0.0]), "veh_wait_n": np.array([2.0, 1.0, 0.0]), "veh_wait_s1": np.array([100.0, 50.0, 0.0]), "veh_wait_s2": np.array([5000.0, 2500.0, 0.0])}
     np.testing.assert_allclose(G("equal").step(raw, same), [0.0] * 3, atol=1e-12)
-    for bad in (("thresh", "person"), ("prior", "veh")):
+    np.testing.assert_allclose(GridPenalty("thresh", "person", 5.0, 1.5, 20.0, 8.0, 120.0).step(raw, {"wait_max": np.array([119.0, 120.0, 300.0])}), [0.0, 1.0, 1.0])
+    for bad in (("thresh", "inter"), ("prior", "veh")):
         try:
             GridPenalty(bad[0], bad[1], 5.0, 1.5, 20.0, 8.0)
             raise AssertionError("expected ValueError")

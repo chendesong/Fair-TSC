@@ -85,6 +85,7 @@ GRID_ISM = os.environ.get("FAIR_TSC_GRID_ISM", "prior").lower()
 #   maxmin veh : longest vehicle wait in the network now (charged to every intersection)
 #   equal  veh : 1 - Jain(waiting time of every waiting vehicle in the network now)
 #   thresh veh : 1[longest vehicle wait at intersection i >= GRID_THRESH]  (VF-MAPPO's cost, th = 120 s in the paper)
+#   thresh person : the same with the longest wait of vehicles and pedestrians at intersection i
 if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh"}:
     raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq or thresh")
 GRID_THRESH = float(os.environ.get("FAIR_TSC_GRID_THRESH", "120.0"))
