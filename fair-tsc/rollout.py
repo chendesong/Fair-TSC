@@ -95,6 +95,7 @@ def run_episode(
     shape: Optional[tuple] = None,
     grid=None,
     grid_coef: float = 0.0,
+    grid_base_coef: float = 0.0,
     suff_pen: Optional[tuple] = None,
     stop_when_empty_after: Optional[int] = None,
 ) -> EpisodeRecord:
@@ -182,7 +183,8 @@ def run_episode(
             train_r = raw - float(suff_pen[2]) * e
         if grid is not None:
             pen = float(grid_coef) * grid.step(raw, snap)
-            train_r = -pen if grid.replace else raw - pen
+            base = -float(grid_base_coef) * snap["wait_s1"] if grid_base_coef > 0 else raw     # linear-wait base (12-21)
+            train_r = -pen if grid.replace else base - pen
         raw_rows.append(raw)
         train_rows.append(train_r)
 

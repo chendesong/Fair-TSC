@@ -92,6 +92,12 @@ GRID_ISM = os.environ.get("FAIR_TSC_GRID_ISM", "prior").lower()
 #                 replaces the queue reward like util
 #   sac  inter  : bounded sacrifice, P = [(mean q_i so far - mean q_i^NC so far) / max(mean q_i^NC so far, 1) - GRID_SAC_TOL]_+,
 #                 q^NC from the pi_NC record of the same omega (needs FAIR_TSC_NC_DIR)
+# Base reward of the grid runs (12-21): queue = -(person queue) (default); wait = -GRID_BASE_COEF * sum of the individual
+# waiting times (the linear-wait reward), to which the fairness term is added.  Not used by util and sen (they replace the base).
+GRID_BASE = os.environ.get("FAIR_TSC_GRID_BASE", "queue").lower()
+GRID_BASE_COEF = float(os.environ.get("FAIR_TSC_GRID_BASE_COEF", "0.0"))
+if GRID_BASE not in {"queue", "wait"} or (GRID_BASE == "wait" and GRID_BASE_COEF <= 0.0):
+    raise ValueError("FAIR_TSC_GRID_BASE must be queue or wait; wait needs FAIR_TSC_GRID_BASE_COEF > 0")
 if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh", "prop", "sen", "sac"}:
     raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq, thresh, prop, sen or sac")
 GRID_TAU = float(os.environ.get("FAIR_TSC_GRID_TAU", "5.0"))

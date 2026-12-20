@@ -80,7 +80,7 @@ def method_name(kind: str) -> str:
                        if C.SUFF_VEH_LINE > 0 else "suffped",
         "proportional": "propfair",
         "jain": "jain" + _SC,
-        "grid": "g" + C.GRID_ISM + C.SCALE,
+        "grid": ("lw" if C.GRID_BASE == "wait" else "g") + C.GRID_ISM + C.SCALE,
         "prior_sq": "prior" + C.SCALE,
         "util_wait": "util" + C.SCALE,
         "wait_sq": "waitsq",
@@ -337,6 +337,7 @@ def train(kind: str = "marl") -> str:
                 wait_sq_sigma=C.WAIT_SQ_SIGMA if fair_type == "wait_sq" else None,
                 measure="detailed" if (fair_type in {"sufficiency", "jain", "minimax"} or use_suff2) else "none",
                 shape=shape, grid=grid, grid_coef=C.SHAPE_COEF,
+                grid_base_coef=C.GRID_BASE_COEF if C.GRID_BASE == "wait" else 0.0,
                 suff_pen=(ped_line, C.SUFF_VEH_LINE, C.SHAPE_COEF) if suff_reward else None,
             )
             if rec.n_steps != n_step:
