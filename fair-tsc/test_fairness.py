@@ -346,3 +346,19 @@ def test_grid_prop_sen_sac():
             raise AssertionError("expected ValueError")
         except ValueError:
             pass
+
+
+def test_twofeat_probability():
+    """Two-feature violation curve: step between alone and not alone, then a constant rate (Strasbourg defaults)."""
+    from violation_model import RiskEventInjector as R
+    import config as C
+    f = R.twofeat_probability
+    np.testing.assert_allclose(f(0, 0.0), C.VIOL_TF_P_ALONE)
+    np.testing.assert_allclose(f(1, 0.0), C.VIOL_TF_P_GROUP)
+    o = C.VIOL_TF_P_GROUP / (1 - C.VIOL_TF_P_GROUP) * C.VIOL_TF_EXTRA_OR ** 2
+    np.testing.assert_allclose(f(3, 0.0), o / (1 + o))
+    np.testing.assert_allclose(f(1, 20.0), C.VIOL_TF_P_GROUP + (1 - C.VIOL_TF_P_GROUP) * (1 - np.exp(-C.VIOL_TF_RATE * 20.0)))
+    assert f(0, 10.0) > f(1, 10.0) > f(2, 10.0) and f(2, 60.0) > f(2, 10.0)
+    # constant rate: the chance to cross in the next 10 s, given not yet, is the same after 10 s and after 50 s
+    h = lambda t: (f(1, t + 10.0) - f(1, t)) / (1 - f(1, t))
+    np.testing.assert_allclose(h(10.0), h(50.0))

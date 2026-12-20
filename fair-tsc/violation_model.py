@@ -118,7 +118,7 @@ class RiskEventInjector:
             except Exception:
                 continue
 
-            redlen = C.VIOL_MODEL in ("redlen", "mixed")
+            redlen = C.VIOL_MODEL in ("redlen", "mixed", "twofeat")
             hetero = C.VIOL_MODEL == "yang2015_hetero" or redlen
             waiting = self._waiting_persons(ts) if hetero else {}
             red_age = self._red_age(ts, now, waiting) if redlen else 0.0
@@ -260,11 +260,27 @@ class RiskEventInjector:
         z += float(C.VIOL_GROUP_B) * (max(int(group), 1) - 1)
         return 1.0 / (1.0 + math.exp(-z))
 
+    @staticmethod
+    def twofeat_probability(n_before: int, wait: float) -> float:
+        """P(a person who found n_before pedestrians waiting has crossed on red by waiting time wait)."""
+        if n_before <= 0:
+            p = float(C.VIOL_TF_P_ALONE)
+        else:
+            g = float(C.VIOL_TF_P_GROUP)
+            odds = g / max(1.0 - g, 1e-9) * float(C.VIOL_TF_EXTRA_OR) ** (int(n_before) - 1)
+            p = odds / (1.0 + odds)
+        return p + (1.0 - p) * (1.0 - math.exp(-float(C.VIOL_TF_RATE) * max(float(wait), 0.0)))
+
     def _redlen_violators(self, ts, crossing_id: str, persons: Sequence[Tuple[str, float]], red_age: float):
         """Persons of one crosswalk that violate in this step; (count, largest intent probability, nan)."""
         dt = self._dt(ts)
-        mixed = C.VIOL_MODEL == "mixed"
+        twofeat = C.VIOL_MODEL == "twofeat"
+        mixed = C.VIOL_MODEL == "mixed" or twofeat               # both use the gap rule
         group = len(persons)                     # pedestrians waiting at this crosswalk now
+        if twofeat:
+            seen = getattr(self, "_tf_group", None)
+            if seen is None:
+                seen = self._tf_group = {}
         p_now = self._red_probability(red_age, group)
         gap_ok = None
         n_viol, p_max = 0, 0.0
@@ -275,7 +291,12 @@ class RiskEventInjector:
                     continue
                 del self._violated_at[pid]       # a new wait started
             arrival = int(round((red_age - wait) / max(dt, 1e-9)))          # stable during one wait
-            if mixed and self._common_uniform(0, f"type|{pid}") < float(C.VIOL_IMMEDIATE_SHARE):
+            if twofeat:
+                key = seen.get(pid)
+                if key is None or key[0] != arrival:             # first step of this wait: who was already waiting here
+                    key = seen[pid] = (arrival, sum(1 for _q, w in persons if w > wait))
+                intent = self.twofeat_probability(key[1], wait)
+            elif mixed and self._common_uniform(0, f"type|{pid}") < float(C.VIOL_IMMEDIATE_SHARE):
                 intent = 1.0
             else:
                 p_arr = self._red_probability(max(red_age - wait, 0.0), group)

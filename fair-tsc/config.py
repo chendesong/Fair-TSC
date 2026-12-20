@@ -246,6 +246,7 @@ _VIOL_PRESETS = {
     "yang2015_hetero": (math.exp(6.548 / 2.814), 2.814, 0.306 / 2.0),
     "redlen": (51.4, 1.11, 0.0),      # Weibull parameters unused
     "mixed": (51.4, 1.11, 0.0),       # Weibull parameters unused
+    "twofeat": (51.4, 1.11, 0.0),     # Weibull parameters unused
 }
 # redlen (12-14): Brosseau et al. 2013 (Transp. Res. F 21, Table 4 model 1): the probability that a pedestrian
 # violates during a red of length R is logistic(VIOL_RED_B0 + VIOL_RED_B1 * R).  R is the time the crosswalk
@@ -254,6 +255,16 @@ _VIOL_PRESETS = {
 # mixed (12-14): a share VIOL_IMMEDIATE_SHARE of the persons (Li 2013, 13.8 %) intends to cross on arrival,
 # the others follow redlen; a person that intends to cross goes only when every conflicting lane's lead
 # vehicle is at least VIOL_GAP_S from the stop line (Koh & Wong 2014, 85th percentile rejected gap 6.3 s).
+# twofeat (12-20): the two features confirmed on the open Strasbourg data (Zenodo 10.5281/zenodo.13911780, 1259 pedestrians):
+#   a person who arrives on red crosses at once with probability p(n), n = pedestrians already waiting at the crosswalk:
+#     n = 0: VIOL_TF_P_ALONE;  n >= 1: odds = odds(VIOL_TF_P_GROUP) * VIOL_TF_EXTRA_OR ** (n - 1);
+#   otherwise it crosses at a constant rate VIOL_TF_RATE per second of waiting (no rise with the waiting time):
+#     P(violated by waiting time t) = p(n) + (1 - p(n)) * (1 - exp(-VIOL_TF_RATE * t)).
+#   The same gap rule as mixed (VIOL_GAP_S).  Defaults = the Strasbourg fit.
+VIOL_TF_P_ALONE = float(os.environ.get("FAIR_TSC_VIOL_TF_P_ALONE", "0.667"))
+VIOL_TF_P_GROUP = float(os.environ.get("FAIR_TSC_VIOL_TF_P_GROUP", "0.26"))
+VIOL_TF_EXTRA_OR = float(os.environ.get("FAIR_TSC_VIOL_TF_EXTRA_OR", "0.75"))
+VIOL_TF_RATE = float(os.environ.get("FAIR_TSC_VIOL_TF_RATE", "0.0332"))
 VIOL_RED_B0 = float(os.environ.get("FAIR_TSC_VIOL_RED_B0", "-5.76"))
 VIOL_RED_B1 = float(os.environ.get("FAIR_TSC_VIOL_RED_B1", "0.102"))
 # Group size (12-16): the same model has a group-size term (pedestrians waiting together, negative: the more
