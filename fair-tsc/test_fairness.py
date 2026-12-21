@@ -362,3 +362,21 @@ def test_twofeat_probability():
     # constant rate: the chance to cross in the next 10 s, given not yet, is the same after 10 s and after 50 s
     h = lambda t: (f(1, t + 10.0) - f(1, t)) / (1 - f(1, t))
     np.testing.assert_allclose(h(10.0), h(50.0))
+
+
+def test_twofeat_follow():
+    """Following (12-21): someone crossing on red just before multiplies the arrival odds by VIOL_TF_FOLLOW_OR; off by default."""
+    from violation_model import RiskEventInjector as R
+    import config as C
+    f = R.twofeat_probability
+    old = C.VIOL_TF_FOLLOW_OR
+    try:
+        C.VIOL_TF_FOLLOW_OR = 1.0
+        np.testing.assert_allclose(f(0, 0.0, True), f(0, 0.0, False))
+        C.VIOL_TF_FOLLOW_OR = 6.27
+        for n in (0, 1, 3):
+            a, b = f(n, 0.0, False), f(n, 0.0, True)
+            np.testing.assert_allclose(b / (1 - b), 6.27 * a / (1 - a))
+            assert b > a
+    finally:
+        C.VIOL_TF_FOLLOW_OR = old

@@ -261,13 +261,17 @@ class RiskEventInjector:
         return 1.0 / (1.0 + math.exp(-z))
 
     @staticmethod
-    def twofeat_probability(n_before: int, wait: float) -> float:
-        """P(a person who found n_before pedestrians waiting has crossed on red by waiting time wait)."""
+    def twofeat_probability(n_before: int, wait: float, follow: bool = False) -> float:
+        """P(a person who found n_before pedestrians waiting has crossed on red by waiting time wait).
+        follow: someone crossed this crosswalk on red just before the person arrived (odds x VIOL_TF_FOLLOW_OR)."""
         if n_before <= 0:
             p = float(C.VIOL_TF_P_ALONE)
         else:
             g = float(C.VIOL_TF_P_GROUP)
             odds = g / max(1.0 - g, 1e-9) * float(C.VIOL_TF_EXTRA_OR) ** (int(n_before) - 1)
+            p = odds / (1.0 + odds)
+        if follow and float(C.VIOL_TF_FOLLOW_OR) != 1.0:
+            odds = p / max(1.0 - p, 1e-9) * float(C.VIOL_TF_FOLLOW_OR)
             p = odds / (1.0 + odds)
         return p + (1.0 - p) * (1.0 - math.exp(-float(C.VIOL_TF_RATE) * max(float(wait), 0.0)))
 
@@ -281,6 +285,11 @@ class RiskEventInjector:
             seen = getattr(self, "_tf_group", None)
             if seen is None:
                 seen = self._tf_group = {}
+                self._tf_last = {}               # crosswalk -> step of its last red-light crossing
+            step_now = int(round(float(getattr(self.env._walk_to_sumo_env(), "sim_step", 0.0)) / max(dt, 1e-9)))
+            last = self._tf_last.get(crossing_id)
+            follow = last is not None and 0 < step_now - last <= 1           # someone crossed on red in the previous step
+            q_follow = 1.0 - (1.0 - float(C.VIOL_TF_FOLLOW_RATE)) ** float(C.VIOL_TF_FOLLOW_WINDOW) if follow else 0.0
         p_now = self._red_probability(red_age, group)
         gap_ok = None
         n_viol, p_max = 0, 0.0
@@ -294,8 +303,8 @@ class RiskEventInjector:
             if twofeat:
                 key = seen.get(pid)
                 if key is None or key[0] != arrival:             # first step of this wait: who was already waiting here
-                    key = seen[pid] = (arrival, sum(1 for _q, w in persons if w > wait))
-                intent = self.twofeat_probability(key[1], wait)
+                    key = seen[pid] = (arrival, sum(1 for _q, w in persons if w > wait), follow, step_now)
+                intent = self.twofeat_probability(key[1], wait, key[2])
             elif mixed and self._common_uniform(0, f"type|{pid}") < float(C.VIOL_IMMEDIATE_SHARE):
                 intent = 1.0
             else:
@@ -303,7 +312,9 @@ class RiskEventInjector:
                 intent = max(1.0 - (1.0 - p_now) / max(1.0 - p_arr, 1e-9), 0.0)
             p_max = max(p_max, intent)
             if self._common_uniform(arrival, f"redlen|{pid}") >= intent:
-                continue
+                # a waiting person may follow someone who has just crossed on red (not in the step it arrived)
+                if not (twofeat and q_follow > 0.0 and key[3] < step_now and self._common_uniform(step_now, f"follow|{pid}") < q_follow):
+                    continue
             if mixed:
                 if gap_ok is None:
                     lanes = self._conflict_lanes_for_crossing(ts, crossing_id)
@@ -312,6 +323,8 @@ class RiskEventInjector:
                     continue                     # goes at the first acceptable gap
             n_viol += 1
             self._violated_at[pid] = wait
+        if twofeat and n_viol > 0:
+            self._tf_last[crossing_id] = step_now
         return n_viol, p_max, float("nan")
 
     def _effective_conflict_lanes(self, ts, crossing_id: str, step_key: int) -> List[str]:

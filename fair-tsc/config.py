@@ -271,6 +271,14 @@ VIOL_TF_P_ALONE = float(os.environ.get("FAIR_TSC_VIOL_TF_P_ALONE", "0.667"))
 VIOL_TF_P_GROUP = float(os.environ.get("FAIR_TSC_VIOL_TF_P_GROUP", "0.26"))
 VIOL_TF_EXTRA_OR = float(os.environ.get("FAIR_TSC_VIOL_TF_EXTRA_OR", "0.75"))
 VIOL_TF_RATE = float(os.environ.get("FAIR_TSC_VIOL_TF_RATE", "0.0332"))
+# following (12-21, same data, analyse_other_features.py): when someone crossed the crosswalk on red in the previous step,
+#   an arriving person's odds of crossing at once are multiplied by VIOL_TF_FOLLOW_OR (fit 6.27, 5 s window), and a person
+#   already waiting crosses with rate VIOL_TF_FOLLOW_RATE per second for VIOL_TF_FOLLOW_WINDOW seconds (observed 0.181 / s, 3 s).
+#   Defaults switch following off.  Violation model 2 (eval_m2.sh): VIOL_TF_RATE = 0, P_ALONE 0.592, P_GROUP 0.182,
+#   EXTRA_OR 0.756, FOLLOW_OR 6.27, FOLLOW_RATE 0.181 (joint fit of crossing on arrival with the three features).
+VIOL_TF_FOLLOW_OR = float(os.environ.get("FAIR_TSC_VIOL_TF_FOLLOW_OR", "1.0"))
+VIOL_TF_FOLLOW_RATE = float(os.environ.get("FAIR_TSC_VIOL_TF_FOLLOW_RATE", "0.0"))
+VIOL_TF_FOLLOW_WINDOW = float(os.environ.get("FAIR_TSC_VIOL_TF_FOLLOW_WINDOW", "3.0"))
 VIOL_RED_B0 = float(os.environ.get("FAIR_TSC_VIOL_RED_B0", "-5.76"))
 VIOL_RED_B1 = float(os.environ.get("FAIR_TSC_VIOL_RED_B1", "0.102"))
 # Group size (12-16): the same model has a group-size term (pedestrians waiting together, negative: the more
