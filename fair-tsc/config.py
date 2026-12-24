@@ -126,6 +126,8 @@ VF_HC = float(os.environ.get("FAIR_TSC_VF_HC", "0.5"))
 VF_LAM0 = float(os.environ.get("FAIR_TSC_VF_LAM0", "0.78"))
 VF_LAM_LR = float(os.environ.get("FAIR_TSC_VF_LAM_LR", "1e-3"))
 VF_LAM_STEPS = int(os.environ.get("FAIR_TSC_VF_LAM_STEPS", "5"))
+# 1 = the authors' code (r_mappo.py train(): self.lamda_lagr = 0.78 at the start of every update): lambda does not carry over
+VF_LAM_RESET = _env_bool("FAIR_TSC_VF_LAM_RESET", "0")
 GRID_LINE_INTER = float(os.environ.get("FAIR_TSC_GRID_LINE_INTER", "20.0"))
 GRID_LINE_PHASE = float(os.environ.get("FAIR_TSC_GRID_LINE_PHASE", "8.0"))
 if FAIRNESS_TYPE not in _FAIRNESS_TYPES:

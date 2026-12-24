@@ -427,6 +427,8 @@ def train(kind: str = "marl") -> str:
             # ── VF-MAPPO constraint (Liu et al. 2025): cost critic, A_R - lambda A_C, gradient step on lambda ──
             if use_vf:
                 fl = buffer.flat
+                if C.VF_LAM_RESET:
+                    vf_lam = float(C.VF_LAM0)
                 cost = (np.asarray(rec.measures["veh_wait_max"], dtype=np.float64) >= C.VF_TH) * (C.DELTA_TIME / 10.0)   # [T, N]
                 T_, N_ = cost.shape
                 with torch.no_grad():
