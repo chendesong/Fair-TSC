@@ -26,3 +26,14 @@ One archive per training seed (24-31): for every method and weight, `ep_2000.pt`
 ## Not included
 - Third-party pedestrian datasets (Strasbourg: Zenodo 10.5281/zenodo.13911780; the Brazil data set): get them from their publishers.
 - The remaining training checkpoints (about 40 GB) stay on the servers.
+
+## Waiting-time retraining (2026-12-24, code commit 35bf205)
+Reward base = sum of current waiting times, a vehicle counted as 1.5 persons; training without pedestrian violations. pi_NC retrained with the same reward.
+
+| file | content |
+|---|---|
+| `checkpoints_waiting_time_w15/checkpoints_w15_seed24.tar.gz` ... `seed31` | per seed, 23 policies: MAPPO, Sen, and sufficiency / equality / 120 s threshold / proportional fairness / bounded sacrifice at 3 weights, plus sufficiency with pedestrian line 30 s and 50 s at 3 weights; `ep_2000.pt`, `ep_2500.pt`, `ep_3000.pt` |
+| `checkpoints_waiting_time_w15/checkpoints_w15_piNC.tar.gz` | pi_NC (IPPO, seed 24): `ep_1000`, `ep_2000`, `ep_2500`, `ep_3000`, `final` |
+| `results_waiting_time_w15/results_w15_training.tar.gz` | `quick540_w15` (training logs, `convergence.txt`, `coefs.env`, calibration runs) and `nc_ref_w15` (pi_NC reference) |
+
+No evaluation of these policies is included yet.
