@@ -166,6 +166,7 @@ class FairTSCEnv:
         if self.warmup_seconds > 0:
             obs_dict = self._warm_up(obs_dict)
         self._phase_seen = {}                       # persons already counted per (agent, phase)
+        self._fit = None
 
         if not self.agent_ids:
             self.agent_ids = sorted(self._par_env.agents)
@@ -317,6 +318,33 @@ class FairTSCEnv:
                 veh_out[i] = float(C.WAIT_VEH_W) * sum(max(float(sumo.vehicle.getWaitingTime(v)) - vl, 0.0) for v in ts._get_veh_list()) / vl
         return {"ped_over_sum": ped_out, "veh_over_sum": veh_out}
 
+    def fit_snapshot(self) -> np.ndarray:
+        """FIT (Chen et al. 2021, Eq. 2-3), per intersection [N]: sum over the incoming lanes and the crosswalks of
+        Q / (L + delta), L = running average (window C.FIT_W steps) of the number that passed per step.  Call once per step."""
+        st = getattr(self, "_fit", None)
+        if st is None:
+            st = self._fit = {"ids": {}, "L": {}}
+        sumo = self.traffic_signal(self.agent_ids[0]).sumo
+        ped_now: Dict[str, set] = {}
+        for pid in sumo.person.getIDList():
+            edge = sumo.person.getNextEdge(pid)
+            if edge.startswith(":") and sumo.person.getWaitingTime(pid) > 0 and sumo.person.getSpeed(pid) < 0.1:
+                ped_now.setdefault(edge, set()).add(pid)
+        out = np.zeros(self.num_agents, dtype=np.float64)
+        a_w = 1.0 / max(float(C.FIT_W), 1.0)
+        for i, a in enumerate(self.agent_ids):
+            ts = self.traffic_signal(a)
+            items = [(l, set(sumo.lane.getLastStepVehicleIDs(l)), float(sumo.lane.getLastStepHaltingNumber(l))) for l in ts.lanes]
+            items += [(c, ped_now.get(c, set()), float(len(ped_now.get(c, ())))) for c in ts.crossing_ids]
+            for key, now_ids, q in items:
+                k = (a, key)
+                if k in st["ids"]:
+                    passed = float(len(st["ids"][k] - now_ids))
+                    st["L"][k] = (1.0 - a_w) * st["L"][k] + a_w * passed if k in st["L"] else passed
+                st["ids"][k] = now_ids
+                out[i] += q / (st["L"].get(k, 0.0) + float(C.FIT_DELTA))
+        return out
+
     def person_wait_snapshot(self) -> Dict[str, np.ndarray]:
         """Individual waiting times (s) of the waiting vehicles and pedestrians, per intersection [N]:
         wait_n (how many wait), wait_s1 (sum), wait_s2 (sum of squares), wait_max (longest);
@@ -433,6 +461,8 @@ class FairTSCEnv:
         if detailed:
             out.update(self.phase_wait_snapshot())
             out.update(self.person_wait_snapshot())
+            if C.FAIRNESS_TYPE == "grid" and C.GRID_ISM == "fit":
+                out["fit_pen"] = self.fit_snapshot()
             if getattr(self, "_over_lines", None) is not None:
                 out.update(self.wait_over_snapshot())
         return out

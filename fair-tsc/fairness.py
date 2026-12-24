@@ -304,10 +304,10 @@ class GridPenalty:
                  thresh: float = 120.0, sac_tol: float = 0.1):
         if ism == "util" and scale != "person":
             raise ValueError("util at inter / phase scale is pure MAPPO")
-        if (ism in {"prop", "sen"} and scale != "person") or (ism == "sac" and scale != "inter"):
+        if (ism in {"prop", "sen", "fit"} and scale != "person") or (ism == "sac" and scale != "inter"):
             raise ValueError("prop and sen need scale person; sac needs scale inter")
         self.sac_tol, self.ref = float(sac_tol), None
-        self.replace = ism in {"util", "sen"}                    # the term replaces the queue reward
+        self.replace = ism in {"util", "sen", "fit"}                    # the term replaces the queue reward
         if (scale == "veh" and ism not in {"equal", "maxmin", "thresh"}) or (ism == "thresh" and scale not in {"veh", "person"}):
             raise ValueError("scale veh goes with equal, maxmin or thresh; thresh needs scale veh or person")
         self.thresh = float(thresh)
@@ -356,6 +356,8 @@ class GridPenalty:
         if scale == "person":
             if ism == "prop":
                 return np.asarray(snap["wait_log"], dtype=np.float64).copy()
+            if ism == "fit":
+                return np.asarray(snap["fit_pen"], dtype=np.float64).copy()
             if ism == "sen":
                 return np.asarray(snap["wait_s1"], dtype=np.float64) * (1.0 + np.asarray(snap["wait_gini"], dtype=np.float64))
             if ism == "thresh":                                  # vehicles and pedestrians: longest wait at i over the threshold

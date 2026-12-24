@@ -108,8 +108,15 @@ GRID_BASE = os.environ.get("FAIR_TSC_GRID_BASE", "queue").lower()
 GRID_BASE_COEF = float(os.environ.get("FAIR_TSC_GRID_BASE_COEF", "0.0"))
 if GRID_BASE not in {"queue", "wait"} or (GRID_BASE == "wait" and GRID_BASE_COEF <= 0.0):
     raise ValueError("FAIR_TSC_GRID_BASE must be queue or wait; wait needs FAIR_TSC_GRID_BASE_COEF > 0")
-if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh", "prop", "sen", "sac"}:
-    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq, thresh, prop, sen or sac")
+if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh", "prop", "sen", "sac", "fit"}:
+    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq, thresh, prop, sen, sac or fit")
+# fit person : the reward of FIT (Chen, Zhang, Feng, Zhu, IEEE HPCC 2021, Eq. 2-3), it replaces the reward:
+#   r_i = - sum over the incoming lanes l of intersection i of Q_l(t) / (L_l(t) + delta),
+#   L_l(t) = (1 - 1/W) L_l(t-1) + (1/W) * (number that passed on l during the step)      W in {1, 10, 50, 100} in the paper (Fig. 7)
+#   Here the 4 crosswalks count as lanes too (Q = waiting pedestrians, passed = those who started to cross); the paper has vehicles only.
+#   delta: "a negligible positive number" in the paper, no value given.
+FIT_W = float(os.environ.get("FAIR_TSC_FIT_W", "10"))
+FIT_DELTA = float(os.environ.get("FAIR_TSC_FIT_DELTA", "0.01"))
 GRID_TAU = float(os.environ.get("FAIR_TSC_GRID_TAU", "5.0"))
 GRID_SAC_TOL = float(os.environ.get("FAIR_TSC_GRID_SAC_TOL", "0.1"))
 GRID_THRESH = float(os.environ.get("FAIR_TSC_GRID_THRESH", "120.0"))
