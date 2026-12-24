@@ -94,6 +94,16 @@ GRID_ISM = os.environ.get("FAIR_TSC_GRID_ISM", "prior").lower()
 #                 q^NC from the pi_NC record of the same omega (needs FAIR_TSC_NC_DIR)
 # Base reward of the grid runs (12-21): queue = -(person queue) (default); wait = -GRID_BASE_COEF * sum of the individual
 # waiting times (the linear-wait reward), to which the fairness term is added.  Not used by util and sen (they replace the base).
+# Weight of one vehicle in the person-scale waiting-time terms (12-24): 1.0 = a vehicle counts as one person (runs before 12-24);
+# PSI_OCC (1.5) = a vehicle counts as its occupants, as in the queue reward.  Applies to the sums over waiting vehicles and
+# pedestrians (count, sum, sum of squares, log term, excess over the sufficiency line) and to Jain / Gini (weighted); not to the longest wait.
+# Bounded sacrifice (sac): what is compared with pi_NC at each intersection (12-24).  queue = person queue (before 12-24);
+# wait = sum of the current waiting times of everyone waiting there (wait_s1, vehicles weighted by WAIT_VEH_W), the same
+# quantity as the linear-wait reward; the pi_NC values come from <NC_DIR>/eval/steps.
+GRID_SAC_BASIS = os.environ.get("FAIR_TSC_GRID_SAC_BASIS", "queue").lower()
+if GRID_SAC_BASIS not in {"queue", "wait"}:
+    raise ValueError("FAIR_TSC_GRID_SAC_BASIS must be queue or wait")
+WAIT_VEH_W = float(os.environ.get("FAIR_TSC_WAIT_VEH_W", "1.0"))
 GRID_BASE = os.environ.get("FAIR_TSC_GRID_BASE", "queue").lower()
 GRID_BASE_COEF = float(os.environ.get("FAIR_TSC_GRID_BASE_COEF", "0.0"))
 if GRID_BASE not in {"queue", "wait"} or (GRID_BASE == "wait" and GRID_BASE_COEF <= 0.0):
@@ -253,6 +263,8 @@ _VIOL_PRESETS = {
     "redlen": (51.4, 1.11, 0.0),      # Weibull parameters unused
     "mixed": (51.4, 1.11, 0.0),       # Weibull parameters unused
     "twofeat": (51.4, 1.11, 0.0),     # Weibull parameters unused
+    "zhu2021": (51.4, 1.11, 0.0),     # Weibull parameters unused
+    "yang2015_joint": (math.exp(6.548 / 2.814), 2.814, 0.0),   # own covariate handling, see VIOL_YANG
 }
 # redlen (12-14): Brosseau et al. 2013 (Transp. Res. F 21, Table 4 model 1): the probability that a pedestrian
 # violates during a red of length R is logistic(VIOL_RED_B0 + VIOL_RED_B1 * R).  R is the time the crosswalk
@@ -279,6 +291,53 @@ VIOL_TF_RATE = float(os.environ.get("FAIR_TSC_VIOL_TF_RATE", "0.0332"))
 VIOL_TF_FOLLOW_OR = float(os.environ.get("FAIR_TSC_VIOL_TF_FOLLOW_OR", "1.0"))
 VIOL_TF_FOLLOW_RATE = float(os.environ.get("FAIR_TSC_VIOL_TF_FOLLOW_RATE", "0.0"))
 VIOL_TF_FOLLOW_WINDOW = float(os.environ.get("FAIR_TSC_VIOL_TF_FOLLOW_WINDOW", "3.0"))
+# zhu2021 (12-22), violation model 3: Zhu, Sze & Bai 2021 (Transp. Res. F 76, doi 10.1016/j.trf.2020.11.001), Hong Kong,
+#   6 crosswalks, 6320 pedestrians who arrived on red.  Every coefficient is from Table 3, Model 1 (one random-parameter
+#   logit); nothing from another study is added.  A person decides once, on arrival:
+#     logit p = const + b_female + b_age + b_companion + b_others * [someone crossed this crosswalk on red in this red]
+#               + b_n * (pedestrians waiting on arrival) + b_ttg * (time to green, s) + b_red * (red time, s)
+#               + b_lanes * (traffic lanes crossed) + b_vol * (vehicles over the crosswalk per cycle) + b_heavy * (% heavy vehicles)
+#   b_female and b_n are normal per person (mean, s.d.), as estimated.  Baggage, children and pedestrian arrival rate
+#   were not significant and their coefficients are not reported; they are left out.
+#   Person attributes are drawn with the sample shares of Table 2 (fixed by omega seed and person id).
+#   Time to green and red time are not known when the person arrives (the policy ends the EW phase during the cycle):
+#   the person expects the red of the previous cycle at the same intersection.
+#   Traffic volume: unit not stated; Table 1 (per lane per hour) times lanes times the mean cycle gives 27.4 vehicles per cycle
+#   against the Table 2 mean 26.7, so it is read as vehicles per cycle.  Heavy vehicles: none in the simulation (0 %).
+VIOL_ZHU = {
+    "const": -1.390, "female": (-0.405, 0.372), "adolescent": -0.181, "elderly": 0.189, "companion": -0.546,
+    "others": 1.392, "n_wait": (-0.379, 0.214), "ttg": 0.072, "red": 0.061, "lanes": -0.803, "volume": -0.025, "heavy": -0.016,
+    "share_female": 0.509, "share_adolescent": 0.258, "share_elderly": 0.273, "share_companion": 0.249,
+}
+VIOL_ZHU_HEAVY_PCT = float(os.environ.get("FAIR_TSC_VIOL_ZHU_HEAVY_PCT", "0.0"))
+# 1: the person who decided to cross waits for a gap (VIOL_GAP_S, Koh & Wong 2014, as in models 1 and 2); 0 (default): no rule
+# from another study, the person crosses in the step it arrives.
+VIOL_ZHU_GAP = _env_bool("FAIR_TSC_VIOL_ZHU_GAP", "0")
+# yang2015_joint (12-23), violation model 4: Yang, Abdel-Aty, Huan, Peng & Gao 2015 (Accid. Anal. Prev. 82:154-162), Beijing,
+#   1181 pedestrians who arrived on red.  The paper's joint model, every coefficient from that paper:
+#   (1) Table 2, logit: the person crosses at once on arrival with probability logistic(const + male + age + left
+#       + n_wait * others waiting on arrival + n_cross * others crossing on red on arrival + traffic level);
+#   (2) Table 4 "with heterogeneity", Weibull with gamma frailty, for the persons who wait:
+#       hazard(t) = a * P * t^(P-1) * exp(const + male + age + left + n_wait * . + n_cross * . + flow * veh/lane/min),
+#       a ~ gamma, mean 1, variance VIOL_THETA (one draw per person, as in yang2015_hetero).
+#   Covariates are those on arrival (as coded in the paper) and stay fixed during the wait.
+#   Person attributes with the sample shares (male 51.1 %, young 51.1 %, elderly 9.7 %), fixed by omega seed and person id.
+#   Left-turn phase: the network has none (NS, EW, PED), the term is 0.
+#   Others crossing on arrival: persons who started to cross this crosswalk on red less than one crossing time ago
+#       (crosswalk length / the person's walking speed).
+#   Traffic: vehicles over the crosswalk in the last cycle / lanes crossed / cycle in minutes (veh per lane per minute).
+#   ASSUMPTION: the paper gives no limits for the low / medium / high traffic levels of the logit; VIOL_YANG_VOL_LOW and
+#       VIOL_YANG_VOL_HIGH are the terciles of this quantity at red arrivals under pi_NC (omegas 40-44), not from the paper.
+VIOL_YANG = {
+    "l_const": -1.951, "l_male": 0.284, "l_young": -0.373, "l_old": 0.058, "l_left": 1.437, "l_n_wait": -0.136,
+    "l_n_cross": 0.239, "l_vol_medium": -0.275, "l_vol_high": -0.928,
+    "w_const": -6.548, "w_male": 0.090, "w_young": -0.571, "w_old": -0.151, "w_left": 2.069, "w_n_wait": -0.068,
+    "w_n_cross": 0.146, "w_flow": -0.306, "w_shape": 2.814,
+    "share_male": 0.511, "share_young": 0.511, "share_old": 0.097,
+}
+VIOL_YANG_VOL_LOW = float(os.environ.get("FAIR_TSC_VIOL_YANG_VOL_LOW", "nan"))
+VIOL_YANG_VOL_HIGH = float(os.environ.get("FAIR_TSC_VIOL_YANG_VOL_HIGH", "nan"))
+VIOL_YANG_DUMP = os.environ.get("FAIR_TSC_VIOL_YANG_DUMP", "")     # file: per-lane flow of every red arrival (to set the limits)
 VIOL_RED_B0 = float(os.environ.get("FAIR_TSC_VIOL_RED_B0", "-5.76"))
 VIOL_RED_B1 = float(os.environ.get("FAIR_TSC_VIOL_RED_B1", "0.102"))
 # Group size (12-16): the same model has a group-size term (pedestrians waiting together, negative: the more

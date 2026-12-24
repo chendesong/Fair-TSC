@@ -279,6 +279,22 @@ def gini(x: np.ndarray) -> float:
     return float(((2.0 * np.arange(1, n + 1) - n - 1.0) * x).sum() / (n * s))
 
 
+def gini_weighted(x: np.ndarray, w: np.ndarray) -> float:
+    """Gini coefficient of non-negative values x with weights w (a value with weight 1.5 counts as 1.5 persons);
+    equals gini(x) for equal weights."""
+    x, w = np.asarray(x, dtype=np.float64).ravel(), np.asarray(w, dtype=np.float64).ravel()
+    if x.size < 2 or float((w * x).sum()) <= 0.0:
+        return 0.0
+    o = np.argsort(x, kind="stable"); x, w = x[o], w[o]
+    s = np.cumsum(w * x)
+    return float(1.0 - (w * (s + np.concatenate([[0.0], s[:-1]]))).sum() / (w.sum() * s[-1]))
+
+
+def C_SAC_BASIS() -> str:
+    import config as _C
+    return _C.GRID_SAC_BASIS
+
+
 class GridPenalty:
     """Per-step fairness term P_i(t) [N] of the scale grid (see config, FAIRNESS_TYPE=grid).  No reference policy.
     Call reset() at the start of an episode and step(raw, snap) once per step; raw = -(person queue) [N],
@@ -330,6 +346,8 @@ class GridPenalty:
         if ism == "sac":
             if self.ref is None or self.n >= self.ref.shape[0]:
                 raise RuntimeError("sac needs set_reference() with a pi_NC record covering the episode")
+            if C_SAC_BASIS() == "wait":
+                q_i = np.asarray(snap["wait_s1"], dtype=np.float64)
             self.cum = q_i.copy() if self.cum is None else self.cum + q_i
             self.cum_ref = self.ref[self.n].copy() if self.cum_ref is None else self.cum_ref + self.ref[self.n]
             self.n += 1

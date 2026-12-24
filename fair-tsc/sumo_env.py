@@ -39,7 +39,7 @@ from sumo_rl.environment.observations import PedestrianObservationFunction
 from sumo_rl.environment.traffic_signal import TrafficSignal
 
 import config as C
-from fairness import gini
+from fairness import gini, gini_weighted
 
 
 def configure_traffic_signal_class():
@@ -314,7 +314,7 @@ class FairTSCEnv:
             line = float(pl[i])
             ped_out[i] = sum(max(w - line, 0.0) for c in ts.crossing_ids for w in ped_w.get(c, [])) / line
             if vl > 0:
-                veh_out[i] = sum(max(float(sumo.vehicle.getWaitingTime(v)) - vl, 0.0) for v in ts._get_veh_list()) / vl
+                veh_out[i] = float(C.WAIT_VEH_W) * sum(max(float(sumo.vehicle.getWaitingTime(v)) - vl, 0.0) for v in ts._get_veh_list()) / vl
         return {"ped_over_sum": ped_out, "veh_over_sum": veh_out}
 
     def person_wait_snapshot(self) -> Dict[str, np.ndarray]:
@@ -325,6 +325,7 @@ class FairTSCEnv:
         out = {k: np.zeros(n, dtype=np.float64) for k in ("wait_n", "wait_s1", "wait_s2", "wait_max",
                                                            "veh_wait_n", "veh_wait_s1", "veh_wait_s2", "wait_log", "wait_gini")}
         everyone: List[np.ndarray] = []
+        weights: List[np.ndarray] = []
         out.update({k: np.zeros((n, 3), dtype=np.float64) for k in ("ph_wait_n", "ph_wait_s1", "ph_wait_max")})
         sumo = self.traffic_signal(self.agent_ids[0]).sumo
         ped_w: Dict[str, List[float]] = {}
@@ -344,10 +345,11 @@ class FairTSCEnv:
                 out["veh_wait_n"][i], out["veh_wait_s1"][i], out["veh_wait_s2"][i] = vpos.size, vpos.sum(), float((vpos ** 2).sum())
             allw = np.asarray([w for w in vw.values() if w > 0] + pw, dtype=np.float64)
             if allw.size:
-                out["wait_n"][i], out["wait_s1"][i] = allw.size, allw.sum()
-                out["wait_s2"][i], out["wait_max"][i] = float((allw ** 2).sum()), allw.max()
-                out["wait_log"][i] = float(np.log1p(allw / C.GRID_TAU).sum())
-                everyone.append(allw)
+                wt = np.concatenate([np.full(vpos.size, float(C.WAIT_VEH_W)), np.ones(len(pw))])   # a vehicle counts as WAIT_VEH_W persons
+                out["wait_n"][i], out["wait_s1"][i] = wt.sum(), (wt * allw).sum()
+                out["wait_s2"][i], out["wait_max"][i] = float((wt * allw ** 2).sum()), allw.max()
+                out["wait_log"][i] = float((wt * np.log1p(allw / C.GRID_TAU)).sum())
+                everyone.append(allw); weights.append(wt)
             groups = [list(g) for g in self._vehicle_phase_lanes(a, ts)[:2]]
             for p, lanes in enumerate(groups):
                 ws = []
@@ -363,7 +365,8 @@ class FairTSCEnv:
             if pw:
                 out["ph_wait_n"][i, 2], out["ph_wait_s1"][i, 2], out["ph_wait_max"][i, 2] = len(pw), sum(pw), max(pw)
         if everyone:                                             # Gini of all waiting times in the network, same value for every i
-            out["wait_gini"][:] = gini(np.concatenate(everyone))
+            out["wait_gini"][:] = (gini(np.concatenate(everyone)) if float(C.WAIT_VEH_W) == 1.0
+                                   else gini_weighted(np.concatenate(everyone), np.concatenate(weights)))
         return out
 
     def wait_sq_snapshot(self, ref: float) -> np.ndarray:

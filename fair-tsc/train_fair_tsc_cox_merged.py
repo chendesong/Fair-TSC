@@ -194,6 +194,8 @@ def train(kind: str = "marl") -> str:
     opt_c = torch.optim.Adam(critic.parameters(), lr=C.CRITIC_LR)
 
     fair_type = "none" if kind == "ippo" else C.FAIRNESS_TYPE
+    if kind == "ippo" and C.FAIRNESS_TYPE == "grid" and C.GRID_ISM == "util":
+        fair_type = "grid"                   # IPPO on the waiting-time sum instead of the queue (12-24)
     if C.SUFF_NATIVE and (fair_type != "sufficiency" or not C.NC_DIR):
         raise ValueError("FAIR_TSC_SUFF_NATIVE=1 needs FAIR_TSC_FAIRNESS_TYPE=sufficiency and FAIR_TSC_NC_DIR")
     nc = None
@@ -328,7 +330,8 @@ def train(kind: str = "marl") -> str:
             if (suff_person and fair_type == "sufficiency") or (grid is not None and C.SCALE == "person" and C.GRID_ISM == "suff"):
                 env.set_over_lines(ped_line, C.SUFF_VEH_LINE)
             if grid is not None and grid.ism == "sac":
-                grid.set_reference(-nc.rewards(omega.omega_id))
+                grid.set_reference(nc.measure(omega.omega_id, "wait_s1") if C.GRID_SAC_BASIS == "wait"
+                                   else -nc.rewards(omega.omega_id))
             rec = run_episode(
                 env, actor, omega, device,
                 critic=critic, critic_input=critic_input, buffer=buffer,
