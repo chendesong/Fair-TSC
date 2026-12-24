@@ -36,4 +36,4 @@ Reward base = sum of current waiting times, a vehicle counted as 1.5 persons; tr
 | `checkpoints_waiting_time_w15/checkpoints_w15_piNC.tar.gz` | pi_NC (IPPO, seed 24): `ep_1000`, `ep_2000`, `ep_2500`, `ep_3000`, `final` |
 | `results_waiting_time_w15/results_w15_training.tar.gz` | `quick540_w15` (training logs, `convergence.txt`, `coefs.env`, calibration runs) and `nc_ref_w15` (pi_NC reference) |
 
-No evaluation of these policies is included yet.
+`results_waiting_time_w15/results_w15_eval.tar.gz`: evaluation on episodes 40-49 without pedestrian violations (m0) and under violation models 1-4 (m1-m4): `episode_rows.csv` per policy and checkpoint, tables `agg_w15.csv`, `agg_w15_seeds.csv`.
