@@ -113,6 +113,19 @@ if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh
 GRID_TAU = float(os.environ.get("FAIR_TSC_GRID_TAU", "5.0"))
 GRID_SAC_TOL = float(os.environ.get("FAIR_TSC_GRID_SAC_TOL", "0.1"))
 GRID_THRESH = float(os.environ.get("FAIR_TSC_GRID_THRESH", "120.0"))
+# VF-MAPPO (Liu et al., IEEE T-ITS 26(4), 2025) as a constraint on top of the reward of the run (12-24):
+#   cost c_i(t) = 1[longest vehicle waiting time at intersection i >= VF_TH]           (Eq. 4, vehicles only)
+#   constraint  mean discounted cost-to-go <= VF_HC                                     (Eq. 5-6, gamma 0.99 per 10 s)
+#   actor advantage = A_R - lambda * A_C, both standardised, A_C by GAE from a cost critic (authors' code, r_mappo.py)
+#   lambda <- max(0, lambda + VF_LAM_LR * (mean cost-to-go - VF_HC)), VF_LAM_STEPS times per episode   (Eq. 10; E = 5 epochs)
+# Table III / VI of the paper: th = 120 s, H_C = 0.5, lambda_0 = 0.78, alpha_lambda = 1e-3.
+# The paper's step is 10 s: with a step of DELTA_TIME the cost of a step is weighted DELTA_TIME / 10.
+VF = _env_bool("FAIR_TSC_VF", "0")
+VF_TH = float(os.environ.get("FAIR_TSC_VF_TH", "120.0"))
+VF_HC = float(os.environ.get("FAIR_TSC_VF_HC", "0.5"))
+VF_LAM0 = float(os.environ.get("FAIR_TSC_VF_LAM0", "0.78"))
+VF_LAM_LR = float(os.environ.get("FAIR_TSC_VF_LAM_LR", "1e-3"))
+VF_LAM_STEPS = int(os.environ.get("FAIR_TSC_VF_LAM_STEPS", "5"))
 GRID_LINE_INTER = float(os.environ.get("FAIR_TSC_GRID_LINE_INTER", "20.0"))
 GRID_LINE_PHASE = float(os.environ.get("FAIR_TSC_GRID_LINE_PHASE", "8.0"))
 if FAIRNESS_TYPE not in _FAIRNESS_TYPES:

@@ -61,7 +61,7 @@ from fairness import (
 from nc_reference import NCReference
 from networks import SharedActor, SharedCritic
 from ppo_core import ppo_update
-from rollout import finish_buffer, run_episode
+from rollout import _critic_batch, finish_buffer, run_episode
 from rollout_buffer import RolloutBuffer
 from scenarios import TrainOmegaSampler, convergence_omegas, load_manifest, omegas_for
 from sumo_env import FairTSCEnv
@@ -95,6 +95,8 @@ def method_name(kind: str) -> str:
             base += "_agentcredit"
     if C.SUFF_EXTRA and C.FAIRNESS_TYPE not in {"none", "sufficiency"}:
         base += "_suff"
+    if C.VF:
+        base += "vf"
     if C.INTRA_FAIR:
         base = "intra" if C.FAIRNESS_TYPE == "none" else base + "_intra"
         if C.INTRA_METRIC != "theil":
@@ -192,6 +194,11 @@ def train(kind: str = "marl") -> str:
     critic = SharedCritic(critic_dim, env.num_agents, C.CRITIC_HIDDEN).to(device)
     opt_a = torch.optim.Adam(actor.parameters(), lr=C.ACTOR_LR)
     opt_c = torch.optim.Adam(critic.parameters(), lr=C.CRITIC_LR)
+    use_vf = C.VF and kind != "ippo"
+    if use_vf:                                # VF-MAPPO: cost critic and Lagrange multiplier
+        cost_critic = SharedCritic(critic_dim, env.num_agents, C.CRITIC_HIDDEN).to(device)
+        opt_cc = torch.optim.Adam(cost_critic.parameters(), lr=C.CRITIC_LR)
+        vf_lam = float(C.VF_LAM0)
 
     fair_type = "none" if kind == "ippo" else C.FAIRNESS_TYPE
     if kind == "ippo" and C.FAIRNESS_TYPE == "grid" and C.GRID_ISM == "util":
@@ -338,7 +345,7 @@ def train(kind: str = "marl") -> str:
                 abs_queue_sigma=abs_sigma, phase_wait=measure_intra,
                 log_reward=(fair_type == "proportional"),
                 wait_sq_sigma=C.WAIT_SQ_SIGMA if fair_type == "wait_sq" else None,
-                measure="detailed" if (fair_type in {"sufficiency", "jain", "minimax"} or use_suff2) else "none",
+                measure="detailed" if (fair_type in {"sufficiency", "jain", "minimax"} or use_suff2 or use_vf) else "none",
                 shape=shape, grid=grid, grid_coef=C.SHAPE_COEF,
                 grid_base_coef=C.GRID_BASE_COEF if C.GRID_BASE == "wait" else 0.0,
                 suff_pen=(ped_line, C.SUFF_VEH_LINE, C.SHAPE_COEF) if suff_reward else None,
@@ -416,6 +423,40 @@ def train(kind: str = "marl") -> str:
                 apply_fair_credit(buffer, credit, lam)
                 row_fair.update({"fair_cost": fair["cost"], "gamma_mean": float(credit.mean()),
                                  "gamma_min": float(credit.min()), "gamma_max": float(credit.max())})
+
+            # ── VF-MAPPO constraint (Liu et al. 2025): cost critic, A_R - lambda A_C, gradient step on lambda ──
+            if use_vf:
+                fl = buffer.flat
+                cost = (np.asarray(rec.measures["veh_wait_max"], dtype=np.float64) >= C.VF_TH) * (C.DELTA_TIME / 10.0)   # [T, N]
+                T_, N_ = cost.shape
+                with torch.no_grad():
+                    cv = cost_critic(fl["global_obs"], fl["agent_idx"]).cpu().numpy().astype(np.float64)
+                    _, cb = _critic_batch(env, rec.final_obs, critic_input, device)
+                    c_last = cost_critic(cb, torch.arange(env.num_agents, device=device)).cpu().numpy()
+                si, ai = fl["step_idx"].cpu().numpy(), fl["agent_idx"].cpu().numpy()
+                V = np.zeros((T_, N_)); V[si, ai] = cv
+                A = np.zeros((T_, N_)); g = np.zeros(N_)
+                for t in reversed(range(T_)):
+                    nxt = c_last if t == T_ - 1 else V[t + 1]
+                    g = cost[t] + C.GAMMA * nxt - V[t] + C.GAMMA * C.GAE_LAMBDA * g
+                    A[t] = g
+                Rc = A + V                                                   # cost-to-go targets
+                A_std = (A - A.mean()) / (A.std() + 1e-5)
+                apply_fair_credit(buffer, A_std.astype(np.float32), vf_lam)
+                j_c = float(Rc.mean())
+                pid_stats = {"lambda_fair": vf_lam, "C_fair_ema": j_c}
+                row_fair.update({"fair_cost": float(cost.mean() * 10.0 / C.DELTA_TIME), "gamma_mean": float(A.mean()),
+                                 "gamma_min": float(A.min()), "gamma_max": float(A.max())})
+                for _ in range(C.VF_LAM_STEPS):
+                    vf_lam = max(0.0, vf_lam + C.VF_LAM_LR * (j_c - C.VF_HC))
+                ret_c = torch.as_tensor(Rc[si, ai], dtype=torch.float32, device=device)
+                for _ in range(C.PPO_EPOCHS):
+                    perm = torch.randperm(ret_c.shape[0], device=device)
+                    for s0 in range(0, ret_c.shape[0], C.MINIBATCH_SIZE):
+                        sel = perm[s0:s0 + C.MINIBATCH_SIZE]
+                        loss_c = torch.nn.functional.mse_loss(cost_critic(fl["global_obs"][sel], fl["agent_idx"][sel]), ret_c[sel])
+                        opt_cc.zero_grad(); loss_c.backward()
+                        torch.nn.utils.clip_grad_norm_(cost_critic.parameters(), C.GRAD_CLIP); opt_cc.step()
 
             # ── optional second constraint: sufficiency within each intersection ──
             row_suff = {"suff_cost": np.nan, "lambda_suff": np.nan}
