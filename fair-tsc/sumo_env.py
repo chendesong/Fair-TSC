@@ -181,6 +181,9 @@ class FairTSCEnv:
         """Fill the network under the fixed-time plan, then clear the counters
         so the episode statistics cover only the control window."""
         split = {0: float(C.WARMUP_GREEN_NS), 1: float(C.WARMUP_GREEN_EW)}
+        cyclic = C.CONTROL_MODE == "cyclic"
+        if not cyclic:   # no cycle: the same plan by phase selection; PED gets the rest of CYCLE_LENGTH
+            split[2] = float(C.CYCLE_LENGTH) - split[0] - split[1] - 3.0 * float(C.YELLOW_TIME)
         sumo_env = self.sumo_env
         agents = sorted(self._par_env.agents)
         while float(sumo_env.sim_step) < self.warmup_seconds - 1e-9:
@@ -189,7 +192,8 @@ class FairTSCEnv:
                 ts = sumo_env.traffic_signals[a]
                 served = float(sumo_env.sim_step) - float(ts.green_start)
                 p = int(ts.green_phase)
-                act[a] = int(not ts.is_yellow and p in split and served >= split[p] - 1e-9)
+                adv = int(not ts.is_yellow and p in split and served >= split[p] - 1e-9)
+                act[a] = adv if cyclic else (p + adv) % 3
             obs_dict, _r, _te, _tr, _i = self._par_env.step(act)
         for a in agents:
             ts = sumo_env.traffic_signals[a]
@@ -351,7 +355,7 @@ class FairTSCEnv:
         and per phase NS, EW, PED [N, 3]: ph_wait_n, ph_wait_s1, ph_wait_max."""
         n = self.num_agents
         out = {k: np.zeros(n, dtype=np.float64) for k in ("wait_n", "wait_s1", "wait_s2", "wait_max",
-                                                           "veh_wait_n", "veh_wait_s1", "veh_wait_s2", "wait_log", "wait_gini")}
+                                                           "veh_wait_n", "veh_wait_s1", "veh_wait_s2", "wait_log", "wait_dlog", "wait_gini")}
         everyone: List[np.ndarray] = []
         weights: List[np.ndarray] = []
         out.update({k: np.zeros((n, 3), dtype=np.float64) for k in ("ph_wait_n", "ph_wait_s1", "ph_wait_max")})
@@ -377,6 +381,8 @@ class FairTSCEnv:
                 out["wait_n"][i], out["wait_s1"][i] = wt.sum(), (wt * allw).sum()
                 out["wait_s2"][i], out["wait_max"][i] = float((wt * allw ** 2).sum()), allw.max()
                 out["wait_log"][i] = float((wt * np.log1p(allw / C.GRID_TAU)).sum())
+                # increment over the last step of log(1 + w / tau): summed over a person's wait it gives log(1 + total wait / tau)
+                out["wait_dlog"][i] = float((wt * (np.log1p(allw / C.GRID_TAU) - np.log1p(np.maximum(allw - float(C.DELTA_TIME), 0.0) / C.GRID_TAU))).sum())
                 everyone.append(allw); weights.append(wt)
             groups = [list(g) for g in self._vehicle_phase_lanes(a, ts)[:2]]
             for p, lanes in enumerate(groups):

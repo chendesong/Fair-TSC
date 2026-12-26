@@ -328,8 +328,9 @@ def test_grid_prop_sen_sac():
     np.testing.assert_allclose(gini(np.array([0.0, 0.0, 0.0, 10.0])), 0.75)
     np.testing.assert_allclose(gini(np.array([1.0, 2.0, 3.0])), (abs(1 - 2) + abs(1 - 3) + abs(2 - 3)) * 2 / (2 * 3 * 6.0))
     raw = np.zeros(2)
-    snap = {"wait_log": np.array([1.5, 0.0]), "wait_s1": np.array([100.0, 40.0]), "wait_gini": np.array([0.25, 0.25])}
+    snap = {"wait_log": np.array([1.5, 0.0]), "wait_dlog": np.array([0.4, 0.1]), "wait_s1": np.array([100.0, 40.0]), "wait_gini": np.array([0.25, 0.25])}
     np.testing.assert_allclose(GridPenalty("prop", "person", 5.0, 1.5, 20.0, 8.0).step(raw, snap), [1.5, 0.0])
+    np.testing.assert_allclose(GridPenalty("ptot", "person", 5.0, 1.5, 20.0, 8.0).step(raw, snap), [0.4, 0.1])
     sen = GridPenalty("sen", "person", 5.0, 1.5, 20.0, 8.0)
     np.testing.assert_allclose(sen.step(raw, snap), [125.0, 50.0])
     assert sen.replace and GridPenalty("util", "person", 5.0, 1.5, 20.0, 8.0).replace and not GridPenalty("prop", "person", 5.0, 1.5, 20.0, 8.0).replace

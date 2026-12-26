@@ -88,6 +88,9 @@ GRID_ISM = os.environ.get("FAIR_TSC_GRID_ISM", "prior").lower()
 #   thresh person : the same with the longest wait of vehicles and pedestrians at intersection i
 # Added 12-19 (comparison table):
 #   prop person : proportional fairness on the service rate 1 / w, P = sum log(1 + w / GRID_TAU) over everyone waiting at i
+#   ptot person : the same on the total wait of a person (12-25): P = sum over everyone waiting at i of the increment over the last
+#                 step of log(1 + w / GRID_TAU), so one person's penalties add up to log(1 + total wait / GRID_TAU), concave in the
+#                 total wait (prop adds up to about T log T, convex)
 #   sen  person : Sen welfare (rank-weighted sum), P = (sum of w at i) * (1 + Gini of all waiting times in the network now);
 #                 replaces the queue reward like util
 #   sac  inter  : bounded sacrifice, P = [(mean q_i so far - mean q_i^NC so far) / max(mean q_i^NC so far, 1) - GRID_SAC_TOL]_+,
@@ -108,8 +111,8 @@ GRID_BASE = os.environ.get("FAIR_TSC_GRID_BASE", "queue").lower()
 GRID_BASE_COEF = float(os.environ.get("FAIR_TSC_GRID_BASE_COEF", "0.0"))
 if GRID_BASE not in {"queue", "wait"} or (GRID_BASE == "wait" and GRID_BASE_COEF <= 0.0):
     raise ValueError("FAIR_TSC_GRID_BASE must be queue or wait; wait needs FAIR_TSC_GRID_BASE_COEF > 0")
-if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh", "prop", "sen", "sac", "fit"}:
-    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq, thresh, prop, sen, sac or fit")
+if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh", "prop", "ptot", "sen", "sac", "fit"}:
+    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq, thresh, prop, ptot, sen, sac or fit")
 # fit person : the reward of FIT (Chen, Zhang, Feng, Zhu, IEEE HPCC 2021, Eq. 2-3), it replaces the reward:
 #   r_i = - sum over the incoming lanes l of intersection i of Q_l(t) / (L_l(t) + delta),
 #   L_l(t) = (1 - 1/W) L_l(t-1) + (1/W) * (number that passed on l during the step)      W in {1, 10, 50, 100} in the paper (Fig. 7)
@@ -238,7 +241,7 @@ NUM_SECONDS = int(os.environ.get("FAIR_TSC_NUM_SECONDS", "3600"))      # T_ep
 DELTA_TIME = int(os.environ.get("FAIR_TSC_DELTA_TIME", "5"))           # Delta t (10 before 12-12)
 YELLOW_TIME = int(os.environ.get("FAIR_TSC_YELLOW_TIME", "5"))         # y
 MIN_GREEN = int(os.environ.get("FAIR_TSC_MIN_GREEN", "5"))             # g_min
-PED_MIN_GREEN = int(os.environ.get("FAIR_TSC_PED_MIN_GREEN", "12"))    # g_p,min
+PED_MIN_GREEN = int(os.environ.get("FAIR_TSC_PED_MIN_GREEN", "15"))    # g_p,min
 CYCLE_LENGTH = int(os.environ.get("FAIR_TSC_CYCLE_LENGTH", "90"))      # T_cyc
 # cyclic = paper control (hold/advance); acyclic = legacy phase selection
 CONTROL_MODE = os.environ.get("FAIR_TSC_CONTROL_MODE", "cyclic").lower()

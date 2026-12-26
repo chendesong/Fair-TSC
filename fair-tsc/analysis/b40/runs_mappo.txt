@@ -1,0 +1,8 @@
+mappo:x:0:24
+mappo:x:0:25
+mappo:x:0:26
+mappo:x:0:27
+mappo:x:0:28
+mappo:x:0:29
+mappo:x:0:30
+mappo:x:0:31

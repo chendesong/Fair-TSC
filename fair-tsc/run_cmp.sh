@@ -9,7 +9,7 @@ source /opt/anaconda3/etc/profile.d/conda.sh 2>/dev/null || source ~/miniforge3/
 conda activate ~/sumo_rl
 cd ~/sumo-rl/fair-tsc
 export LIBSUMO_AS_TRACI=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
-export FAIR_TSC_DELTA_TIME=5 FAIR_TSC_NUM_SECONDS=540 FAIR_TSC_TRAIN_FLOW=high FAIR_TSC_WARMUP_SECONDS=900 FAIR_TSC_VEH_RLR=1
+export FAIR_TSC_DELTA_TIME=5 FAIR_TSC_NUM_SECONDS=540 FAIR_TSC_TRAIN_FLOW=high FAIR_TSC_WARMUP_SECONDS=900 FAIR_TSC_VEH_RLR=0
 export FAIR_TSC_VIOL_MODEL=mixed FAIR_TSC_VIOL_VEH_EFFECT=none
 export FAIR_TSC_TOTAL_STEPS=${STEPS:-324000} FAIR_TSC_CONV_EVAL_EVERY_N=50
 TAG=g3; O=~/sumo-rl/outputs; K=~/sumo-rl/checkpoints; QD=$O/quick540_$TAG; mkdir -p $QD; NC=$O/nc_ref_fz2n

@@ -59,7 +59,7 @@ class TrafficSignal:
     #               phase (kept only for not-yet-migrated baselines).
     control_mode: str = "cyclic"
     cycle_length: int = 90          # T_cyc (s), clearances included
-    ped_min_green: int = 12         # g_{p,min} (s) for the PED phase
+    ped_min_green: int = 15         # g_{p,min} (s) for the PED phase
     ped_phase_index: int = 2        # index of PED in the green-phase list
 
     # Cox-Weibull non-compliance parameters (paper Eq. ped_hazard).
@@ -343,7 +343,7 @@ class TrafficSignal:
     def min_green_satisfied(self) -> bool:
         """mu_i(t): the active phase has served its applicable minimum green."""
         if self.control_mode != "cyclic":
-            return self.time_since_last_phase_change >= self.min_green + self.yellow_time
+            return self.time_since_last_phase_change >= self._phase_min_green(self.green_phase) + self.yellow_time
         if self.is_yellow:
             return False
         served = float(self.env.sim_step) - self.green_start
@@ -401,7 +401,8 @@ class TrafficSignal:
         """
         new_phase = int(new_phase)
 
-        if self.green_phase == new_phase or self.time_since_last_phase_change < self.yellow_time + self.min_green:
+        # the minimum green of the active phase (PED: ped_min_green), as in cyclic control
+        if self.green_phase == new_phase or self.time_since_last_phase_change < self.yellow_time + self._phase_min_green(self.green_phase):
             self.sumo.trafficlight.setRedYellowGreenState(self.id, self.all_phases[self.green_phase].state)
             self.next_action_time = self.env.sim_step + self.delta_time
         else:

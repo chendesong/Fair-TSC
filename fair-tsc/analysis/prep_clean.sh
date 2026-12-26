@@ -7,7 +7,7 @@ set -e
 source /opt/anaconda3/etc/profile.d/conda.sh 2>/dev/null || source ~/miniforge3/etc/profile.d/conda.sh
 conda activate ~/sumo_rl; cd ~/sumo-rl/fair-tsc
 export LIBSUMO_AS_TRACI=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
-export FAIR_TSC_DELTA_TIME=5 FAIR_TSC_NUM_SECONDS=540 FAIR_TSC_TRAIN_FLOW=high FAIR_TSC_WARMUP_SECONDS=900 FAIR_TSC_VEH_RLR=1
+export FAIR_TSC_DELTA_TIME=5 FAIR_TSC_NUM_SECONDS=540 FAIR_TSC_TRAIN_FLOW=high FAIR_TSC_WARMUP_SECONDS=900 FAIR_TSC_VEH_RLR=0
 export FAIR_TSC_VIOLATIONS=0
 O=~/sumo-rl/outputs; K=~/sumo-rl/checkpoints; QC=$O/quick540_clean; mkdir -p $QC; NC=$O/nc_ref_clean
 IPPO=$(ls -td $K/ippo_4x4_nyc_real_s24_q540w_* | head -1)

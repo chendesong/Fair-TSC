@@ -7,7 +7,7 @@
 source /opt/anaconda3/etc/profile.d/conda.sh 2>/dev/null || source ~/miniforge3/etc/profile.d/conda.sh
 conda activate ~/sumo_rl; cd ~/sumo-rl/fair-tsc
 export LIBSUMO_AS_TRACI=1 OMP_NUM_THREADS=2 MKL_NUM_THREADS=2
-export FAIR_TSC_DELTA_TIME=5 FAIR_TSC_NUM_SECONDS=540 FAIR_TSC_TRAIN_FLOW=high FAIR_TSC_WARMUP_SECONDS=900 FAIR_TSC_VEH_RLR=1
+export FAIR_TSC_DELTA_TIME=5 FAIR_TSC_NUM_SECONDS=540 FAIR_TSC_TRAIN_FLOW=high FAIR_TSC_WARMUP_SECONDS=900 FAIR_TSC_VEH_RLR=0
 export FAIR_TSC_VIOL_VEH_EFFECT=idm FAIR_TSC_VIOL_MODEL=zhu2021
 O=~/sumo-rl/outputs; QT=$O/${QTDIR:-quick540_m3}; NC=$O/nc_ref_clean; J=${JOBS:-18}; mkdir -p $QT/logs
 n=0

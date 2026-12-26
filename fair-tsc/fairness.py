@@ -304,7 +304,7 @@ class GridPenalty:
                  thresh: float = 120.0, sac_tol: float = 0.1):
         if ism == "util" and scale != "person":
             raise ValueError("util at inter / phase scale is pure MAPPO")
-        if (ism in {"prop", "sen", "fit"} and scale != "person") or (ism == "sac" and scale != "inter"):
+        if (ism in {"prop", "ptot", "sen", "fit"} and scale != "person") or (ism == "sac" and scale != "inter"):
             raise ValueError("prop and sen need scale person; sac needs scale inter")
         self.sac_tol, self.ref = float(sac_tol), None
         self.replace = ism in {"util", "sen", "fit"}                    # the term replaces the queue reward
@@ -356,6 +356,8 @@ class GridPenalty:
         if scale == "person":
             if ism == "prop":
                 return np.asarray(snap["wait_log"], dtype=np.float64).copy()
+            if ism == "ptot":                                    # log of the total wait: per-step increment of log(1 + w / tau)
+                return np.asarray(snap["wait_dlog"], dtype=np.float64).copy()
             if ism == "fit":
                 return np.asarray(snap["fit_pen"], dtype=np.float64).copy()
             if ism == "sen":
