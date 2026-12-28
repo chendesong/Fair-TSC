@@ -1,0 +1,27 @@
+[28-02:37:17] bristol s1 training: suff:person:2:24 suff:person:2:25 suff:person:2:26 suff:person:2:27 suff:person:2:28 suff:person:2:29 suff:person:2:30 suff:person:2:31 suff:person:3:24 suff:person:3:25 suff:person:3:26 suff:person:3:27 suff:person:3:28 suff:person:3:29 suff:person:3:30
+[28-03:08:26] lyon s1 training: ptotp:person:500:30 ptotp:person:500:31 qlogp:person:20:24 qlogp:person:20:25 qlogp:person:20:26 qlogp:person:20:27 qlogp:person:20:28 qlogp:person:20:29 qlogp:person:20:30 qlogp:person:20:31 qlogp:person:50:24 qlogp:person:50:25 qlogp:person:50:26
+[28-03:18:14] chester s1 training: ptotp:person:200:25 ptotp:person:200:26 ptotp:person:200:27 ptotp:person:200:28 ptotp:person:200:29 ptotp:person:200:30 ptotp:person:200:31 ptotp:person:500:24 ptotp:person:500:25 ptotp:person:500:26 ptotp:person:500:27 ptotp:person:500:28 ptotp:person:500:29
+[28-03:23:45] verona s1 training: qlogp:person:50:27 qlogp:person:50:28 qlogp:person:50:29 qlogp:person:50:30 qlogp:person:50:31 qlogp:person:100:24 qlogp:person:100:25 qlogp:person:100:26 qlogp:person:100:27 qlogp:person:100:28 qlogp:person:100:29 qlogp:person:100:30 qlogp:person:100:31
+[28-03:37:33] milan s1 training: maxmin:person:1:29 maxmin:person:1:30 maxmin:person:1:31 maxmin:person:2:24 maxmin:person:2:25 maxmin:person:2:26 maxmin:person:2:27 maxmin:person:2:28 maxmin:person:2:29 maxmin:person:2:30 maxmin:person:2:31 maxmin:person:3:24 maxmin:person:3:25 maxmin:person:3:26 maxmin:person:3:27
+[28-03:38:15] brussels s1 training: suff:person:3:31 equal:person:1:24 equal:person:1:25 equal:person:1:26 equal:person:1:27 equal:person:1:28 equal:person:1:29 equal:person:1:30 equal:person:1:31 equal:person:2:24 equal:person:2:25 equal:person:2:26 equal:person:2:27 equal:person:2:28 equal:person:2:29
+[28-03:41:26] kiev s1 training: equal:person:2:30 equal:person:2:31 equal:person:3:24 equal:person:3:25 equal:person:3:26 equal:person:3:27 equal:person:3:28 equal:person:3:29 equal:person:3:30 equal:person:3:31 maxmin:person:1:24 maxmin:person:1:25 maxmin:person:1:26 maxmin:person:1:27 maxmin:person:1:28
+[28-04:10:26] florence s1 training: maxmin:person:3:28 maxmin:person:3:29 maxmin:person:3:30 maxmin:person:3:31 ptotp:person:100:24 ptotp:person:100:25 ptotp:person:100:26 ptotp:person:100:27 ptotp:person:100:28 ptotp:person:100:29 ptotp:person:100:30 ptotp:person:100:31 ptotp:person:200:24
+[28-04:32:31] bristol s1 training done (15 policies)
+[28-04:45:56] bristol evaluation done: /home/ucemdc3/sumo-rl/outputs/b40_jn/manifest_s1_bristol.txt
+[28-05:15:53] lyon s1 training done (13 policies)
+[28-05:30:41] lyon evaluation done: /home/ucemdc3/sumo-rl/outputs/b40_jn/manifest_s1_lyon.txt
+[28-05:33:13] chester s1 training done (13 policies)
+[28-05:37:41] verona s1 training done (13 policies)
+[28-05:47:49] chester evaluation done: /home/ucemdc3/sumo-rl/outputs/b40_jn/manifest_s1_chester.txt
+[28-05:53:05] verona evaluation done: /home/ucemdc3/sumo-rl/outputs/b40_jn/manifest_s1_verona.txt
+[28-05:53:25] milan s1 training done (15 policies)
+[28-05:53:44] brussels s1 training done (15 policies)
+[28-06:00:28] kiev s1 training done (15 policies)
+[28-06:09:31] milan evaluation done: /home/ucemdc3/sumo-rl/outputs/b40_jn/manifest_s1_milan.txt
+[28-06:09:42] brussels evaluation done: /home/ucemdc3/sumo-rl/outputs/b40_jn/manifest_s1_brussels.txt
+[28-06:16:11] kiev evaluation done: /home/ucemdc3/sumo-rl/outputs/b40_jn/manifest_s1_kiev.txt
+[28-06:37:24] florence s1 training done (13 policies)
+[28-06:54:20] florence evaluation done: /home/ucemdc3/sumo-rl/outputs/b40_jn/manifest_s1_florence.txt
+[28-08:24:48] monaco s1 training: mappo:person:0:24 mappo:person:0:25 mappo:person:0:26 mappo:person:0:27 mappo:person:0:28 mappo:person:0:29 mappo:person:0:30 mappo:person:0:31 queue:person:0:24 queue:person:0:25 queue:person:0:26 queue:person:0:27 queue:person:0:28 queue:person:0:29 queue:person:0:30 queue:person:0:31 sen:person:1:24 sen:person:1:25 sen:person:1:26 sen:person:1:27 sen:person:1:28 sen:person:1:29 sen:person:1:30 sen:person:1:31 suff:person:1:24 suff:person:1:25 suff:person:1:26 suff:person:1:27 suff:person:1:28 suff:person:1:29 suff:person:1:30 suff:person:1:31
+[28-12:16:07] monaco s1 training done (32 policies)
+[28-12:53:29] monaco evaluation done: /home/ucemdc3/sumo-rl/outputs/b40_jn/manifest_s1_monaco.txt
