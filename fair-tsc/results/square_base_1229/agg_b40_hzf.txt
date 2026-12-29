@@ -1,0 +1,92 @@
+/home/ucemdc3/sumo-rl/fair-tsc/analysis/b40/agg_b40.py:53: PerformanceWarning: indexing past lexsort depth may impact performance.
+  b = B.loc[sp, lv]; de, dv = (d.eff - b.eff).dropna(), (d.viol - b.viol).dropna()
+/home/ucemdc3/sumo-rl/fair-tsc/analysis/b40/agg_b40.py:53: PerformanceWarning: indexing past lexsort depth may impact performance.
+  b = B.loc[sp, lv]; de, dv = (d.eff - b.eff).dropna(), (d.viol - b.viol).dropna()
+MISSING 480 evaluations: val/m0/gptotperson_vr100_s24 val/m0/gptotperson_vr100_s25 val/m0/gptotperson_vr100_s26 val/m0/gptotperson_vr100_s27 val/m0/gptotperson_vr100_s28 val/m0/gptotperson_vr100_s29 val/m0/gptotperson_vr100_s30 val/m0/gptotperson_vr100_s31 val/m0/gptotperson_vr0_s24 val/m0/gptotperson_vr0_s25 val/m0/gptotperson_vr0_s26 val/m0/gptotperson_vr0_s27 val/m0/gptotperson_vr0_s28 val/m0/gptotperson_vr0_s29 val/m0/gptotperson_vr0_s30 val/m0/gptotperson_vr0_s31 val/m0/gptotperson_qp10_s24 val/m0/gptotperson_qp10_s25 val/m0/gptotperson_qp10_s26 val/m0/gptotperson_qp10_s27 val/m0/gptotperson_qp10_s28 val/m0/gptotperson_qp10_s29 val/m0/gptotperson_qp10_s30 val/m0/gptotperson_qp10_s31 val/m0/gptotperson_ql1_s24 val/m0/gptotperson_ql1_s25 val/m0/gptotperson_ql1_s26 val/m0/gptotperson_ql1_s27 val/m0/gptotperson_ql1_s28 val/m0/gptotperson_ql1_s29 val/m0/gptotperson_ql1_s30 val/m0/gptotperson_ql1_s31 val/m0/gptotperson_qp40_s24 val/m0/gptotperson_qp40_s25 val/m0/gptotperson_qp40_s26 val/m0/gptotperson_qp40_s27 val/m0/gptotperson_qp40_s28 val/m0/gptotperson_qp40_s29 val/m0/gptotperson_qp40_s30 val/m0/gptotperson_qp40_s31
+== eff, all weights
+split                       val_high test_high       
+model                             m0        m0     m8
+method                  w                            
+MAPPO                   0      1.000     1.000  1.000
+Queue (pure efficiency) 0      0.845     0.844  0.854
+Sen welfare             0      1.030     1.016  1.016
+Sufficiency 60 s        1      0.994     0.991  0.994
+                        2      1.010     1.001  0.999
+                        3      1.016     1.007  1.011
+Equal (Jain)            1      1.011     1.003  1.004
+                        2      1.005     0.995  0.998
+                        3      0.998     0.995  0.996
+Max-min                 1      0.991     0.991  0.995
+                        2      0.998     0.997  1.000
+                        3      1.012     1.005  1.008
+Linear + log total wait 20     0.847     0.844  0.854
+                        50     0.860     0.864  0.871
+                        100    0.889     0.896  0.903
+Square + log total wait 100    0.844     0.839  0.852
+                        200    0.843     0.839  0.853
+                        500    0.853     0.854  0.867
+== viol, all weights
+split                       val_high test_high       
+model                             m0        m0     m8
+method                  w                            
+MAPPO                   0        0.0       0.0  238.3
+Queue (pure efficiency) 0        0.0       0.0  231.5
+Sen welfare             0        0.0       0.0  233.8
+Sufficiency 60 s        1        0.0       0.0  238.8
+                        2        0.0       0.0  233.7
+                        3        0.0       0.0  239.6
+Equal (Jain)            1        0.0       0.0  237.5
+                        2        0.0       0.0  235.3
+                        3        0.0       0.0  238.6
+Max-min                 1        0.0       0.0  237.3
+                        2        0.0       0.0  240.5
+                        3        0.0       0.0  242.6
+Linear + log total wait 20       0.0       0.0  229.1
+                        50       0.0       0.0  228.8
+                        100      0.0       0.0  223.9
+Square + log total wait 100      0.0       0.0  237.3
+                        200      0.0       0.0  235.8
+                        500      0.0       0.0  231.6
+== ped_wait, all weights
+split                       val_high test_high      
+model                             m0        m0    m8
+method                  w                           
+MAPPO                   0       21.4      21.8  22.7
+Queue (pure efficiency) 0       18.4      18.3  19.5
+Sen welfare             0       21.5      21.7  22.5
+Sufficiency 60 s        1       21.8      22.2  23.0
+                        2       20.9      21.2  22.0
+                        3       21.8      22.2  23.0
+Equal (Jain)            1       21.3      21.7  22.5
+                        2       21.4      21.8  22.6
+                        3       21.4      21.7  22.6
+Max-min                 1       21.4      21.8  22.7
+                        2       21.9      22.4  23.3
+                        3       22.2      22.6  23.6
+Linear + log total wait 20      17.1      16.8  18.0
+                        50      18.1      17.9  19.0
+                        100     16.7      16.5  17.8
+Square + log total wait 100     18.3      18.1  19.3
+                        200     18.6      18.3  19.5
+                        500     17.4      17.0  18.4
+== chosen weight (validation, no violations, high and low pooled, lowest efficiency ratio): {'MAPPO': 0, 'Queue (pure efficiency)': 0, 'Sen welfare': 0, 'Sufficiency 60 s': 1, 'Equal (Jain)': 3, 'Max-min': 1, 'Linear + log total wait': 20, 'Square + log total wait': 200}
+== test_high m0 (differences are to MAPPO, paired by seed)
+                 method   w   eff  eff_se  viol  d_eff  d_eff_se  eff_better  d_viol  d_viol_se  viol_fewer  ped_wait  veh_wait
+Square + log total wait 200 0.839   0.002   0.0 -0.161     0.008           8     0.0        0.0           0    18.295    68.620
+Queue (pure efficiency)   0 0.844   0.002   0.0 -0.156     0.008           8     0.0        0.0           0    18.278    69.107
+Linear + log total wait  20 0.844   0.002   0.0 -0.156     0.008           8     0.0        0.0           0    16.845    75.671
+                Max-min   1 0.991   0.006   0.0 -0.009     0.009           5     0.0        0.0           0    21.820    82.356
+       Sufficiency 60 s   1 0.991   0.003   0.0 -0.009     0.008           5     0.0        0.0           0    22.171    81.576
+           Equal (Jain)   3 0.995   0.009   0.0 -0.005     0.013           3     0.0        0.0           0    21.733    78.111
+                  MAPPO   0 1.000   0.008   0.0  0.000     0.000           0     0.0        0.0           0    21.834    84.201
+            Sen welfare   0 1.016   0.007   0.0  0.016     0.010           2     0.0        0.0           0    21.670    83.371
+== test_high m8 (differences are to MAPPO, paired by seed)
+                 method   w   eff  eff_se    viol  d_eff  d_eff_se  eff_better  d_viol  d_viol_se  viol_fewer  ped_wait  veh_wait
+Square + log total wait 200 0.853   0.002 235.844 -0.147     0.009           8  -2.474      2.426           6    19.506    69.786
+Linear + log total wait  20 0.854   0.003 229.104 -0.146     0.010           8  -9.214      4.340           7    17.989    76.461
+Queue (pure efficiency)   0 0.854   0.002 231.479 -0.146     0.009           8  -6.839      2.177           7    19.463    70.113
+       Sufficiency 60 s   1 0.994   0.003 238.812 -0.006     0.009           4   0.495      3.053           5    22.983    82.743
+                Max-min   1 0.995   0.005 237.349 -0.005     0.010           5  -0.969      1.629           6    22.725    83.629
+           Equal (Jain)   3 0.996   0.008 238.646 -0.004     0.013           3   0.328      2.136           3    22.602    79.602
+                  MAPPO   0 1.000   0.009 238.318  0.000     0.000           0   0.000      0.000           0    22.694    85.703
+            Sen welfare   0 1.016   0.006 233.839  0.016     0.010           2  -4.479      3.450           5    22.458    84.781
