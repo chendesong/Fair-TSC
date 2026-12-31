@@ -4,7 +4,7 @@
 #     blocks 2001-2500 and 2501-3000 differ by less than 3 %  ->  otherwise NOT_CONVERGED and stop
 #   2 MAPPO s24 (episode 3000) on the 40 training scenarios, no violations: per-step records for the calibration
 #   3 coefficients: base B = COEF_UTIL * mean waiting-time sum under MAPPO;  c_k * mean P = 10 / 30 / 100 % of B
-#     for suff (line 60 / 60 s), ptot, prop, equal, maxmin;  sen: COEF * mean P = B
+#     for suff (line 60 / 60 s), ptot, equal, maxmin;  sen: COEF * mean P = B
 #   4 write coefs.env and GO (the per-host train_b40.sh wait for GO)
 source ~/sumo-rl/fair-tsc/analysis/b40/env_b40.sh || exit 1
 while [ ! -e $Q/DONE_mappo ]; do sleep 60; done
@@ -43,11 +43,11 @@ def mean_p(ism):
 B = $COEF_UTIL * mean_p("util")
 print("# 12-25 rerun: calibrated under MAPPO s24 (episode ${LAST:-3000}), no violations, 40 training scenarios; sufficiency line 60 / 60 s")
 print(f"COEF_UTIL=$COEF_UTIL"); print(f"BASE={B:.6g}")
-for ism in ("sen", "suff", "ptot", "prop", "equal", "maxmin"):
+for ism in ("sen", "suff", "ptot", "equal", "maxmin"):
     mp = mean_p(ism); print(f"MP_{ism}_person={mp:.6g}")
     if ism == "sen": print(f"COEF_{ism}_person_1={B / mp:.6g}")
     else:
         for k, sh in ((1, 0.1), (2, 0.3), (3, 1.0)): print(f"COEF_{ism}_person_{k}={sh * B / mp:.6g}")
 PY
-[ $(grep -c "^COEF_.*_person_" $Q/coefs.env) = 16 ] && ! grep -qi "nan\|inf" $Q/coefs.env && touch $Q/GO || touch $Q/CALIB_FAILED
+[ $(grep -c "^COEF_.*_person_" $Q/coefs.env) = 13 ] && ! grep -qi "nan\|inf" $Q/coefs.env && touch $Q/GO || touch $Q/CALIB_FAILED
 echo "[$(date +%d-%H:%M:%S)] master: $(ls $Q | grep -x 'GO\|CALIB_FAILED')" >> $Q/pipeline.txt

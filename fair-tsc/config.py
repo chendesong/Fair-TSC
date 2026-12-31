@@ -87,10 +87,9 @@ GRID_ISM = os.environ.get("FAIR_TSC_GRID_ISM", "prior").lower()
 #   thresh veh : 1[longest vehicle wait at intersection i >= GRID_THRESH]  (VF-MAPPO's cost, th = 120 s in the paper)
 #   thresh person : the same with the longest wait of vehicles and pedestrians at intersection i
 # Added 12-19 (comparison table):
-#   prop person : proportional fairness on the service rate 1 / w, P = sum log(1 + w / GRID_TAU) over everyone waiting at i
-#   ptot person : the same on the total wait of a person (12-25): P = sum over everyone waiting at i of the increment over the last
+#   ptot person : proportional fairness on the service rate 1 / (total wait) (12-25): P = sum over everyone waiting at i of the increment over the last
 #                 step of log(1 + w / GRID_TAU), so one person's penalties add up to log(1 + total wait / GRID_TAU), concave in the
-#                 total wait (prop adds up to about T log T, convex)
+#                 total wait.  (The per-step version "prop", sum of log(1 + w / GRID_TAU) at every step, was removed on 12-26.)
 #   sen  person : Sen welfare (rank-weighted sum), P = (sum of w at i) * (1 + Gini of all waiting times in the network now);
 #                 replaces the queue reward like util
 #   sac  inter  : bounded sacrifice, P = [(mean q_i so far - mean q_i^NC so far) / max(mean q_i^NC so far, 1) - GRID_SAC_TOL]_+,
@@ -111,8 +110,9 @@ GRID_BASE = os.environ.get("FAIR_TSC_GRID_BASE", "queue").lower()
 GRID_BASE_COEF = float(os.environ.get("FAIR_TSC_GRID_BASE_COEF", "0.0"))
 if GRID_BASE not in {"queue", "wait"} or (GRID_BASE == "wait" and GRID_BASE_COEF <= 0.0):
     raise ValueError("FAIR_TSC_GRID_BASE must be queue or wait; wait needs FAIR_TSC_GRID_BASE_COEF > 0")
-if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh", "prop", "ptot", "sen", "sac", "fit"}:
-    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq, thresh, prop, ptot, sen, sac or fit")
+# senq (12-29): Sen on the linear base: (person queue) x (1 + Gini of the waiting times); replaces the queue reward, coefficient 1.
+if GRID_ISM not in {"util", "prior", "suff", "equal", "maxmin", "objsq", "thresh", "ptot", "sen", "senq", "sac", "fit"}:
+    raise ValueError("FAIR_TSC_GRID_ISM must be util, prior, suff, equal, maxmin, objsq, thresh, ptot, sen, senq, sac or fit")
 # fit person : the reward of FIT (Chen, Zhang, Feng, Zhu, IEEE HPCC 2021, Eq. 2-3), it replaces the reward:
 #   r_i = - sum over the incoming lanes l of intersection i of Q_l(t) / (L_l(t) + delta),
 #   L_l(t) = (1 - 1/W) L_l(t-1) + (1/W) * (number that passed on l during the step)      W in {1, 10, 50, 100} in the paper (Fig. 7)
@@ -290,7 +290,42 @@ _VIOL_PRESETS = {
     "twofeat": (51.4, 1.11, 0.0),     # Weibull parameters unused
     "zhu2021": (51.4, 1.11, 0.0),     # Weibull parameters unused
     "yang2015_joint": (math.exp(6.548 / 2.814), 2.814, 0.0),   # own covariate handling, see VIOL_YANG
+    "liu2022": (51.4, 1.11, 0.0),         # own parameters, see VIOL_LIU
+    "kohwong2014": (51.4, 1.11, 0.0),     # own parameters, see VIOL_KOH
+    "yangsun2013": (51.4, 1.11, 0.0),     # own parameters, see VIOL_YS
 }
+# 12-29: three violation models with different mechanisms, test only (eval_abc.sh):
+#   A  liu2022         waiting time only
+#   B  yang2015_joint  crossing on arrival + waiting time + other pedestrians + traffic (the complete model of the paper)
+#   C  kohwong2014     traffic gaps
+# liu2022 (A): Liu, Alsaleh & Sayed 2022 (Transp. Res. Rec. 2676(6):707-720), Chengdu, 3 crosswalks, 659 pedestrians,
+#   302 violations.  Table 4, Weibull accelerated failure time model with random intercepts:
+#     P(still waiting after t s) = exp(-exp(-P * mu) * t^P),  mu = intercept + location + b_vol * pedestrian volume (+ person terms).
+#   Used here: intercept of study site 1 (5.073), intersection instead of road segment (+0.454), pedestrian volume at the
+#   sample mean 37 per 5 min (the value of the paper's worked example).  Left at the reference level (user's choice):
+#   gender (male -0.174), phone (+0.486), weekday (-0.328), noon (+0.297), evening (+0.281).
+#   Check against the paper: female, site 1, intersection, volume 37 -> S(50 s) = 0.86.
+VIOL_LIU = {"shape": 1.778, "intercept": 5.073, "intersection": 0.454, "ped_volume": -0.015, "ped_volume_value": 37.0}
+# yangsun2013 (A from 12-30, replaces liu2022 in the tables): Yang & Sun 2013 (Transp. Res. Rec. 2393:117-124), Shanghai,
+#   10 crosswalks at 6 intersections, 1,518 observed pedestrians (1,141 crossed on red), red time 129.6 s (SD 28.3).
+#   Table 5, Model 5 (observation data only), binary logit of crossing on red:
+#     logit P = -2.69 + 0.03 * (red time of the pedestrian signal [s]) + 0.01 * (time to wait until green [s]).
+#   Both quantities are known only after the wait.  CONVERSION (ours, not in the paper): every control step the formula is
+#   evaluated with the red time elapsed so far and the person's wait so far, and the step probability is
+#   (P_now - P_prev) / (1 - P_prev), P_prev = 0 at arrival; at the pedestrian green the cumulative probability of a person
+#   then equals the paper's formula at the realised red time and wait.  Mechanism: the signal only (length of the red),
+#   not the other pedestrians (B) and not the traffic gaps (C).
+VIOL_YS = {"const": -2.69, "red": 0.03, "wait": 0.01}
+# kohwong2014 (C): Koh & Wong 2014 (Accid. Anal. Prev. 62:178-185), Singapore, 7 signalised crossings, 291 gaps of
+#   pedestrians who crossed on red.  Table 8 (the model the authors recommend):
+#     P(accept the gap) = logistic(-3.34 + 0.50 * gap [s] - 1.76 * [the gap follows a vehicle] + 1.52 * [far end]).
+#   The model holds for pedestrians who are ready to cross on red.  ASSUMPTION: their share is 18 % of the red arrivals
+#   (440 of 2380 in the same data, Koh, Wong & Chandrasekar 2014, Saf. Sci. 70:143-152), drawn once per arrival.
+#   Here: one decision per control step; gap = shortest time a moving lead vehicle of a conflicting lane needs to reach
+#   the stop line (capped at gap_max, the largest accepted gap observed, 30.7 s); the gap follows a vehicle when a
+#   vehicle passed the crosswalk in the last step and the person did not arrive in this step; the crossing is treated
+#   as one stage (near end, no far-end term).  Waiting time has no effect in this model.
+VIOL_KOH = {"const": -3.34, "gap": 0.50, "after_vehicle": -1.76, "far_end": 1.52, "share": 0.18, "gap_max": 30.7}
 # redlen (12-14): Brosseau et al. 2013 (Transp. Res. F 21, Table 4 model 1): the probability that a pedestrian
 # violates during a red of length R is logistic(VIOL_RED_B0 + VIOL_RED_B1 * R).  R is the time the crosswalk
 # has been red; a person who arrived at red age R0 has violated by red age R with probability
@@ -338,6 +373,8 @@ VIOL_ZHU_HEAVY_PCT = float(os.environ.get("FAIR_TSC_VIOL_ZHU_HEAVY_PCT", "0.0"))
 # 1: the person who decided to cross waits for a gap (VIOL_GAP_S, Koh & Wong 2014, as in models 1 and 2); 0 (default): no rule
 # from another study, the person crosses in the step it arrives.
 VIOL_ZHU_GAP = _env_bool("FAIR_TSC_VIOL_ZHU_GAP", "0")
+# 12-28: 0 = yang2015_joint without the crossing on arrival (nobody crosses at once; every person follows the waiting hazard).  Test variant m5.
+VIOL_YANG_ARRIVAL = _env_bool("FAIR_TSC_VIOL_YANG_ARRIVAL", "1")
 # yang2015_joint (12-23), violation model 4: Yang, Abdel-Aty, Huan, Peng & Gao 2015 (Accid. Anal. Prev. 82:154-162), Beijing,
 #   1181 pedestrians who arrived on red.  The paper's joint model, every coefficient from that paper:
 #   (1) Table 2, logit: the person crosses at once on arrival with probability logistic(const + male + age + left
@@ -392,6 +429,9 @@ VIOLATIONS_ENABLED = _env_bool("FAIR_TSC_VIOLATIONS", "1")
 #   tta : only on lanes whose lead vehicle reaches the stop line within VIOL_CROSS_LANE_S
 #         (time to walk across one lane); otherwise the pedestrian used a gap
 #   none: no effect on vehicles (violations only counted; charged in the evaluation)
+# Violations in the reward (12-28, check of "why not put violations in the reward"): training reward of intersection i is reduced by
+# VIOL_REWARD_COEF x (pedestrian violations at i in this step, counted by the violation model active in training).  0 = off.
+VIOL_REWARD_COEF = float(os.environ.get("FAIR_TSC_VIOL_REWARD_COEF", "0.0"))
 VIOL_VEH_EFFECT = os.environ.get("FAIR_TSC_VIOL_VEH_EFFECT", "idm").lower()
 if VIOL_VEH_EFFECT not in {"idm", "prob", "tta", "none"}:
     raise ValueError("FAIR_TSC_VIOL_VEH_EFFECT must be idm, prob, tta or none")
@@ -407,6 +447,13 @@ VEH_RLR = _env_bool("FAIR_TSC_VEH_RLR", "0")
 VEH_RLR_SHARE = float(os.environ.get("FAIR_TSC_VEH_RLR_SHARE", "0.45"))   # 4.2 runners / 1000 entries under pi_NC (quick test, val)
 VEH_RLR_TAU_MEAN = float(os.environ.get("FAIR_TSC_VEH_RLR_TAU_MEAN", "0.7"))
 VEH_RLR_TAU_MAX = float(os.environ.get("FAIR_TSC_VEH_RLR_TAU_MAX", "3.0"))
+# 12-28: "all" (as before) = these drivers never stop for yellow, so the whole yellow is green for them (lowers their waiting);
+# "end" = they obey yellow like the others and keep driving only if still moving (>= VEH_RLR_MIN_SPEED m/s) in the last second
+# of yellow or the first tau s of red.  Entry times: Bonneson et al. (TTI 0-4196-2, Fig. 5-1): median < 0.5 s, 98 % within 4 s.
+VEH_RLR_YELLOW = os.environ.get("FAIR_TSC_VEH_RLR_YELLOW", "all").lower()
+if VEH_RLR_YELLOW not in {"all", "end"}:
+    raise ValueError("FAIR_TSC_VEH_RLR_YELLOW must be all or end")
+VEH_RLR_MIN_SPEED = float(os.environ.get("FAIR_TSC_VEH_RLR_MIN_SPEED", "3.0"))
 
 
 # ── Fairness and PID (paper Table params) ────────────────────────────

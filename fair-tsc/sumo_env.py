@@ -355,7 +355,7 @@ class FairTSCEnv:
         and per phase NS, EW, PED [N, 3]: ph_wait_n, ph_wait_s1, ph_wait_max."""
         n = self.num_agents
         out = {k: np.zeros(n, dtype=np.float64) for k in ("wait_n", "wait_s1", "wait_s2", "wait_max",
-                                                           "veh_wait_n", "veh_wait_s1", "veh_wait_s2", "wait_log", "wait_dlog", "wait_gini")}
+                                                           "veh_wait_n", "veh_wait_s1", "veh_wait_s2", "wait_dlog", "wait_gini")}
         everyone: List[np.ndarray] = []
         weights: List[np.ndarray] = []
         out.update({k: np.zeros((n, 3), dtype=np.float64) for k in ("ph_wait_n", "ph_wait_s1", "ph_wait_max")})
@@ -380,7 +380,6 @@ class FairTSCEnv:
                 wt = np.concatenate([np.full(vpos.size, float(C.WAIT_VEH_W)), np.ones(len(pw))])   # a vehicle counts as WAIT_VEH_W persons
                 out["wait_n"][i], out["wait_s1"][i] = wt.sum(), (wt * allw).sum()
                 out["wait_s2"][i], out["wait_max"][i] = float((wt * allw ** 2).sum()), allw.max()
-                out["wait_log"][i] = float((wt * np.log1p(allw / C.GRID_TAU)).sum())
                 # increment over the last step of log(1 + w / tau): summed over a person's wait it gives log(1 + total wait / tau)
                 out["wait_dlog"][i] = float((wt * (np.log1p(allw / C.GRID_TAU) - np.log1p(np.maximum(allw - float(C.DELTA_TIME), 0.0) / C.GRID_TAU))).sum())
                 everyone.append(allw); weights.append(wt)
@@ -401,6 +400,8 @@ class FairTSCEnv:
         if everyone:                                             # Gini of all waiting times in the network, same value for every i
             out["wait_gini"][:] = (gini(np.concatenate(everyone)) if float(C.WAIT_VEH_W) == 1.0
                                    else gini_weighted(np.concatenate(everyone), np.concatenate(weights)))
+        if os.environ.get("FAIR_TSC_LOG_PHASE") == "1":          # 12-31: record the green phase per intersection (analysis only, default off)
+            out["green_phase"] = np.asarray([float(self.traffic_signal(a).green_phase) for a in self.agent_ids], dtype=np.float64)
         return out
 
     def wait_sq_snapshot(self, ref: float) -> np.ndarray:

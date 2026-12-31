@@ -130,7 +130,10 @@ class RiskEventInjector:
             redlen = C.VIOL_MODEL in ("redlen", "mixed", "twofeat")
             zhu = C.VIOL_MODEL == "zhu2021"
             yang4 = C.VIOL_MODEL == "yang2015_joint"
-            hetero = C.VIOL_MODEL == "yang2015_hetero" or redlen or zhu or yang4
+            liu = C.VIOL_MODEL == "liu2022"
+            koh = C.VIOL_MODEL == "kohwong2014"
+            ys = C.VIOL_MODEL == "yangsun2013"
+            hetero = C.VIOL_MODEL == "yang2015_hetero" or redlen or zhu or yang4 or liu or koh or ys
             waiting = self._waiting_persons(ts) if hetero else {}
             red_age = self._red_age(ts, now, waiting) if redlen else 0.0
             for crossing_id, data in crossing_data.items():
@@ -150,6 +153,18 @@ class RiskEventInjector:
                     triggered = n_viol > 0
                 elif yang4:
                     n_viol, p_step, p_event = self._yang_violators(ts, crossing_id, waiting.get(crossing_id, []), now)
+                    u_event = float("nan")
+                    triggered = n_viol > 0
+                elif liu:
+                    n_viol, p_step, p_event = self._liu_violators(ts, waiting.get(crossing_id, []), now)
+                    u_event = float("nan")
+                    triggered = n_viol > 0
+                elif ys:
+                    n_viol, p_step, p_event = self._ys_violators(ts, waiting.get(crossing_id, []), now)
+                    u_event = float("nan")
+                    triggered = n_viol > 0
+                elif koh:
+                    n_viol, p_step, p_event = self._koh_violators(ts, crossing_id, waiting.get(crossing_id, []), flow, now)
                     u_event = float("nan")
                     triggered = n_viol > 0
                 elif redlen:
@@ -567,7 +582,7 @@ class RiskEventInjector:
                 if C.VIOL_YANG_DUMP:
                     with open(C.VIOL_YANG_DUMP, "a") as fh:
                         fh.write(f"{flow_lane:.4f} {n_wait} {n_cross} {p:.4f}\n")
-                cross = self._common_uniform(k, f"yang|{pid}") < p
+                cross = bool(C.VIOL_YANG_ARRIVAL) and self._common_uniform(k, f"yang|{pid}") < p
                 rate = self._person_frailty(pid) * self.yang_wait_rate(xw, n_wait, n_cross, flow_lane)
                 seen = (0.0, rate, crossing_id, now, k)
                 p_max = max(p_max, p)
@@ -586,6 +601,130 @@ class RiskEventInjector:
             recent.popleft()
         if n_viol > 0:
             recent.append((now, n_viol))
+        return n_viol, p_max, float("nan")
+
+    # ── liu2022 (model A): Liu, Alsaleh & Sayed 2022, Weibull accelerated failure time, waiting time only ──
+
+    def _ped_green(self, ts) -> bool:
+        st = self._zhu_sig.get(ts.id)
+        if st is None:
+            st = self._zhu_sig[ts.id] = self._zhu_signal_init(ts)
+        return bool(st["green"])
+
+    @staticmethod
+    def liu_survival(wait: float) -> float:
+        """P(a person has not crossed on red after waiting wait seconds)."""
+        L = C.VIOL_LIU
+        mu = L["intercept"] + L["intersection"] + L["ped_volume"] * L["ped_volume_value"]
+        return math.exp(-math.exp(-L["shape"] * mu) * max(float(wait), 0.0) ** L["shape"])
+
+    def _liu_violators(self, ts, persons: Sequence[Tuple[str, float]], now: float):
+        """Persons of one crosswalk that cross on red in this step; (count, largest step probability, nan)."""
+        if self._ped_green(ts):
+            return 0, 0.0, float("nan")
+        dt = self._dt(ts)
+        mult = max(float(self.cfg.hazard_multiplier), 0.0)
+        step = self._step_key(now)
+        n_viol, p_max = 0, 0.0
+        for pid, wait in persons:
+            done_at = self._violated_at.get(pid)
+            if done_at is not None:
+                if wait >= done_at:              # still the same wait: already counted
+                    continue
+                del self._violated_at[pid]       # a new wait started
+            s_prev, s_now = self.liu_survival(max(wait - dt, 0.0)), self.liu_survival(wait)
+            p = 1.0 - (s_now / max(s_prev, 1e-300)) ** mult
+            p_max = max(p_max, p)
+            if self._common_uniform(step, f"liu|{pid}") < p:
+                n_viol += 1
+                self._violated_at[pid] = wait
+        return n_viol, p_max, float("nan")
+
+    # ── yangsun2013 (model A from 12-30): Yang & Sun 2013, logit in the red time and the time to wait ──
+
+    @staticmethod
+    def ys_probability(red: float, wait: float) -> float:
+        """Paper formula: P(a person crosses on red) for a red of red seconds and a wait of wait seconds."""
+        Y = C.VIOL_YS
+        z = Y["const"] + Y["red"] * max(float(red), 0.0) + Y["wait"] * max(float(wait), 0.0)
+        return 1.0 / (1.0 + math.exp(-z))
+
+    def _ys_violators(self, ts, persons: Sequence[Tuple[str, float]], now: float):
+        """Persons of one crosswalk that cross on red in this step; (count, largest step probability, nan).
+        Step probability (P_now - P_prev) / (1 - P_prev), P from the red elapsed so far and the wait so far."""
+        if self._ped_green(ts):
+            return 0, 0.0, float("nan")
+        dt = self._dt(ts)
+        mult = max(float(self.cfg.hazard_multiplier), 0.0)
+        step = self._step_key(now)
+        red = max(now - float(self._zhu_sig[ts.id]["red_start"]), 0.0)
+        prev = self.__dict__.setdefault("_ys_prev", {})
+        if len(prev) > 20000:
+            for pid in [p for p, v in prev.items() if now - v[2] > 600.0]:
+                del prev[pid]
+        n_viol, p_max = 0, 0.0
+        for pid, wait in persons:
+            done_at = self._violated_at.get(pid)
+            if done_at is not None:
+                if wait >= done_at:              # still the same wait: already counted
+                    continue
+                del self._violated_at[pid]       # a new wait started
+            seen = prev.get(pid)
+            first = seen is None or wait < seen[0] or now - seen[2] > dt + 1e-6
+            p_prev = 0.0 if first else seen[1]
+            p_now = max(self.ys_probability(red, wait), p_prev)
+            prev[pid] = (wait, p_now, now)
+            p = 1.0 - (1.0 - (p_now - p_prev) / max(1.0 - p_prev, 1e-12)) ** mult
+            p_max = max(p_max, p)
+            if self._common_uniform(step, f"ys|{pid}") < p:
+                n_viol += 1
+                self._violated_at[pid] = wait
+        return n_viol, p_max, float("nan")
+
+    # ── kohwong2014 (model C): Koh & Wong 2014, gap acceptance of the pedestrians ready to cross on red ──
+
+    @staticmethod
+    def koh_accept_probability(gap: float, after_vehicle: bool) -> float:
+        K = C.VIOL_KOH
+        z = K["const"] + K["gap"] * min(max(float(gap), 0.0), K["gap_max"]) + (K["after_vehicle"] if after_vehicle else 0.0)
+        return 1.0 / (1.0 + math.exp(-z))
+
+    def _koh_violators(self, ts, crossing_id: str, persons: Sequence[Tuple[str, float]], flow: float, now: float):
+        """Persons of one crosswalk that cross on red in this step; (count, largest step probability, nan)."""
+        if self._ped_green(ts):
+            return 0, 0.0, float("nan")
+        dt = self._dt(ts)
+        step = self._step_key(now)
+        seen_all = self.__dict__.setdefault("_koh_seen", {})
+        count = self.__dict__.setdefault("_koh_count", {})
+        gap = None
+        n_viol, p_max = 0, 0.0
+        for pid, wait in persons:
+            done_at = self._violated_at.get(pid)
+            if done_at is not None:
+                if wait >= done_at:              # still the same wait: already counted
+                    continue
+                del self._violated_at[pid]       # a new wait started
+            seen = seen_all.get(pid)
+            first = seen is None or seen[1] != crossing_id or wait < seen[0] or now - seen[2] > dt + 1e-6
+            if first:
+                k = count[pid] = count.get(pid, 0) + 1                      # one draw per arrival
+                willing = self._common_uniform(k, f"kohw|{pid}") < float(C.VIOL_KOH["share"])
+                self._koh_arrivals = getattr(self, "_koh_arrivals", 0) + 1
+                self._koh_willing = getattr(self, "_koh_willing", 0) + int(willing)
+            else:
+                willing, k = seen[3], seen[4]
+            seen_all[pid] = (wait, crossing_id, now, willing, k)
+            if not willing:
+                continue
+            if gap is None:
+                lanes = self._conflict_lanes_for_crossing(ts, crossing_id)
+                gap = min((self._lead_time_to_stop_line(ts, lane) for lane in lanes), default=math.inf)
+            p = self.koh_accept_probability(gap, after_vehicle=(flow > 0.0 and not first))
+            p_max = max(p_max, p)
+            if self._common_uniform(step, f"kohg|{k}|{pid}") < p:
+                n_viol += 1
+                self._violated_at[pid] = wait
         return n_viol, p_max, float("nan")
 
     def _effective_conflict_lanes(self, ts, crossing_id: str, step_key: int) -> List[str]:
@@ -655,7 +794,7 @@ class RiskEventInjector:
         sumo_env = self.env._walk_to_sumo_env()
         for ts in sumo_env.traffic_signals.values():
             self._count_departures(ts)
-            if C.VIOL_MODEL in ("zhu2021", "yang2015_joint"):
+            if C.VIOL_MODEL in ("zhu2021", "yang2015_joint", "liu2022", "kohwong2014", "yangsun2013"):
                 self._zhu_track_signal(ts, float(sumo_env.sim_step))
         if not self.active:
             return
@@ -967,11 +1106,17 @@ class VehicleRedRunning:
         self._red_since: Dict[Tuple[str, int], float] = {}
         self._seen: Dict[Tuple[str, int], set] = {}
         self._prev_state: Dict[str, str] = {}
+        self._agg: Dict[str, Tuple[str, str]] = {}            # "end" mode: vehicle -> (normal type, red-running type)
+        self._typed: Dict[str, Tuple[str, int]] = {}          # vehicles that currently have the red-running type -> link
+        self._in_lane: Dict[Tuple[str, int], str] = {}
+        self._yellow_since: Dict[Tuple[str, int], float] = {}
+        self._yellow_time = float(getattr(sumo_env, "yellow_time", C.YELLOW_TIME))
         for ts_id in sumo_env.traffic_signals:
             links = []
             for idx, group in enumerate(self.sumo.trafficlight.getControlledLinks(ts_id)):
                 if group and group[0][2] and not self.sumo.lane.getAllowed(group[0][0]) == ["pedestrian"]:
                     links.append((idx, group[0][2]))
+                    self._in_lane[(ts_id, idx)] = group[0][0]
             self._links[ts_id] = links
             self._prev_state[ts_id] = self.sumo.trafficlight.getRedYellowGreenState(ts_id)
         for vid in self.sumo.vehicle.getIDList():
@@ -999,8 +1144,13 @@ class VehicleRedRunning:
                 self.sumo.vehicletype.setParameter(new, "junctionModel.jmDriveAfterYellowTime", "3600")
                 self.sumo.vehicletype.setParameter(new, "junctionModel.jmDriveAfterRedTime", f"{k / 10:.1f}")
             self._types.add(new)
-        self.sumo.vehicle.setType(vid, new)
         self.num_aggressive += 1
+        if C.VEH_RLR_YELLOW == "end":
+            # 12-28: the driver obeys yellow like everybody else; it gets the red-running type only while it is still
+            # moving at the end of yellow or in the first seconds of red (see step_second)
+            self._agg[vid] = (base, new)
+            return
+        self.sumo.vehicle.setType(vid, new)
 
     def step_second(self) -> None:
         for vid in self.sumo.simulation.getDepartedIDList():
@@ -1017,6 +1167,23 @@ class VehicleRedRunning:
                 self._on_via[key] = on
                 if s in "rR" and prev[idx] not in "rR":
                     self._red_since[key] = now
+                if C.VEH_RLR_YELLOW == "end":
+                    if s in "yY" and prev[idx] not in "yY":
+                        self._yellow_since[key] = now
+                    window = ((s in "yY" and now - self._yellow_since.get(key, now) >= self._yellow_time - 1.0 - 1e-6)
+                              or (s in "rR" and now - self._red_since.get(key, -1e9) <= self.tau_max + 1.0))
+                    if window:
+                        for vid in self.sumo.lane.getLastStepVehicleIDs(self._in_lane[key]):
+                            t = self._agg.get(vid)
+                            if t is not None and vid not in self._typed and self.sumo.vehicle.getSpeed(vid) >= C.VEH_RLR_MIN_SPEED:
+                                self.sumo.vehicle.setType(vid, t[1]); self._typed[vid] = key
+                    else:
+                        for vid in [v for v, k in self._typed.items() if k == key]:
+                            del self._typed[vid]
+                            try:
+                                self.sumo.vehicle.setType(vid, self._agg[vid][0])
+                            except Exception:
+                                pass                      # the vehicle has left the network
                 if s in "yY":
                     # vehicles entering on yellow are legal; remember them
                     self._seen[key] = set(on)

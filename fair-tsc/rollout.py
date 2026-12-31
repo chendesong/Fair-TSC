@@ -140,6 +140,7 @@ def run_episode(
     done = False
     n = 0
     keep_persons = None
+    viol_prev = np.zeros(env.num_agents, dtype=np.float64)     # violations per intersection so far (violations in the reward)
     window = None
     while not done:
         local_b = torch.from_numpy(np.stack([obs[a] for a in env.agent_ids])).to(device)
@@ -185,6 +186,11 @@ def run_episode(
             pen = float(grid_coef) * grid.step(raw, snap)
             base = -float(grid_base_coef) * snap["wait_s1"] if grid_base_coef > 0 else raw     # linear-wait base (12-21)
             train_r = -pen if grid.replace else base - pen
+        if injector is not None and C.VIOL_REWARD_COEF > 0:        # violations in the reward (12-28)
+            ev = injector.events_per_agent()
+            viol_now = np.asarray([ev.get(str(a), 0) for a in env.agent_ids], dtype=np.float64)
+            train_r = train_r - float(C.VIOL_REWARD_COEF) * (viol_now - viol_prev)
+            viol_prev = viol_now
         raw_rows.append(raw)
         train_rows.append(train_r)
 
