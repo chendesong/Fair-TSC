@@ -3,8 +3,8 @@
 #   w12q / w12sen: a vehicle counts as 1.2 persons in the TRAINING reward instead of 1.5 (FAIR_TSC_PSI_OCC = FAIR_TSC_WAIT_VEH_W = 1.2):
 #           w12q   pure efficiency, reward = -(1.2 x vehicle queue + pedestrian queue)            run name gptotperson_w12q0
 #           w12sen linear Sen, the same queue x (1 + Gini of the waiting times, vehicles x 1.2)   run name gsenqperson_w12q
-#           The evaluation is unchanged (vehicle = 1.5 persons), so the efficiency is on the same scale as every other row;
-#           the weight enters the reward only, not the observation.
+#           These two are also EVALUATED with vehicle = 1.2 persons (after_w12.sh -> eval_*_w12.sh; corrected 12-31 13:40, the
+#           evaluation lines at the end of this file use 1.5 and were not run for them); the weight is not in the observation.
 #   violrD: violations in the reward trained under violation model D (liu2022, waiting time only) instead of B:
 #           reward = -(person queue) - w x (pedestrian violations at the intersection in the step);
 #           w = k % of 7.64593 / 0.011612 (violations per intersection and step without a penalty under D: the 0.1273 of B times
